@@ -1,0 +1,4 @@
+# 插件专属硬件档（cpu）。在通用档 config/profiles/cpu.yaml 之上叠加合并；
+# CPU 机器不支持 GPU 版 OCR，单独覆盖 use_gpu
+ocr:
+  use_gpu: false           # CPU 下关闭 OCR GPU 推理（即使 onnxruntime-gpu 可用也不用）

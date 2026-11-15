@@ -1,0 +1,186 @@
+# 游戏插件配置：DNF 的所有游戏逻辑。由 config/default.yaml 的 plugin 字段选中，
+# 与通用层合并后交给 src/game_autopilot/games/dnf/config.py 校验（extra=forbid，写错字段会直接报错）
+
+# ---- 按键 ----
+keys:
+  move: {left: left, right: right, up: up, down: down}  # 移动按键（左/右/上/下）
+  attack: x          # 攻击按键
+  jump: space        # 跳跃按键（卡住恢复用）
+  continue: f10      # 通关提示「再次挑战」的按键
+  switch_dungeon: f11  # 通关提示「选择其它地下城」的按键（副本内不再按 ESC，ESC 会取消「再次挑战」）
+  return_town: f12   # 通关提示「返回城镇」的按键（换角色前会先回城）
+  pickup: right_ctrl # 右 Ctrl 同时完成"掉落聚集 + 拾取"
+  confirm: space     # 确认/进入（如进图）
+  cancel: esc        # 取消/关闭窗口
+
+# ---- 多角色 ----
+characters:
+  start_name: ""     # 开始角色名称(可选，空=从第一个轮换)
+  end_name: ""       # 结束角色名称(可选，空=轮换到最后一个)
+  roles:             # 角色列表，按疲劳/次数依次轮换
+    - id: Muse       # 角色唯一 id（对应选角页面 OCR 结果/日志）
+      name: 缪斯     # 角色显示名
+      runs: 23       # 该角色最大刷图次数，刷满后切下一个角色
+      move_speed: 1.0   # 移动速度系数, 1.0 基准, >1 更快(快角色调大)
+      press_sleep: 0.55 # 参考距离(reference_distance)对应的按住时长(秒)
+      run_sleep: 0.075  # 最小点按/步进时长(秒)
+      buff_sleep: 0.3   # 释放 buff 后的等待时长(秒)（当前版本未使用）
+      # 技能列表：id=技能标识, keys=按键序列(组合技写多个), cooldown=冷却秒数
+      abilities:
+        - {id: "w+e", keys: [w, e], cooldown: 19}  # w 技能改成「w 后接音符」后的冷却，沿用原来的 19 秒
+        - {id: t, keys: [t], cooldown: 10}
+        - {id: e, keys: [e], cooldown: 19}
+        - {id: "q+e", keys: [q, e], cooldown: 19}
+        - {id: y, keys: [y], cooldown: 13.3}
+        - {id: d, keys: [d], cooldown: 9.4}
+        - {id: r, keys: [r], cooldown: 18.8}
+        - {id: "q+r", keys: [q, r], cooldown: 18.8}
+        - {id: f, keys: [f], cooldown: 23.4}
+        - {id: g, keys: [g], cooldown: 14}
+        - {id: h, keys: [h], cooldown: 7}
+      # Buff 列表：keys=按键序列, cooldown=冷却秒数。当前版本未被读取（仅保留兼容）
+      buffs:
+        - {keys: [right, right, space], cooldown: 30}
+        - {keys: [up, up, space], cooldown: 30}
+
+# ---- 副本流程 ----
+dungeon:
+  mode: abyss    # abyss(深渊) / white_map(白图，生命巡礼也用这个)
+  max_runs: 23       # 每个角色最大刷图次数（刷满后才切角色）
+  target: "深渊:最终调律者"  # 只进这个副本：选图界面 OCR 点名再进，找不到就重试，绝不随便进一个；空字符串=关闭检查
+  auto_enter: true   # 自动进图（选图界面/读条后自动往右推进）；--no-enter / --dry-run 会临时关掉
+  door_reach_distance: 60  # 离门/圆环多少像素内算"到门"，开始处理进下一间
+  prompt:
+    advance_delay: 0.6      # 进通关提示后等多久再按继续键(秒)，留给聚集掉落动画
+    retry_interval: 0.8     # 提示未消失时的重按间隔(秒)
+    max_retries: 3          # 重按上限，超过则按 ESC 兜底自愈
+    pickup_delay: 1.0       # 进通关提示后等多久再按 pickup_key(秒)（深渊一碰就死，掉落很快落地）
+  fallback:
+    switch_max: 3           # 连续几次 f11 兜底仍推不动提示就停程序（0=不限）
+    entry_timeout: 60.0     # 换角色后多少秒还没进图就换下一个角色（0=关闭）
+  fatigue:
+    reserve: 0              # 疲劳剩余 <= 该值时自动切角色
+    min_to_switch: 100      # 选角页面挑疲劳 >= 该值的角色双击进入
+    min_power: 70000        # 除了疲劳，还要求「156+32」上面那行数值（战斗力/名望）> 此值才选
+    # 疲劳区域用屏幕比例校准 [x, y, w, h]，留空用默认；日志里会打「疲劳区域 OCR 原文」可校对
+    # region: [0.79, 0.93, 0.13, 0.05]
+  entry:
+    load_timeout: 25.0      # 按确认键进图后到「选择副本」界面的最长等待秒数（读条慢，别设太小）
+    selection_timeout: 5.0  # 选图界面点了之后超过此秒数还没进图，回城查疲劳（没疲劳换角色，有疲劳重试）
+    walk_poll: 0.15         # 帧差采样间隔(秒)
+    walk_still_samples: 4   # 连续多少次"画面不动"判定走到头；设为 0 = 关闭这个早停
+    walk_right_timeout: 6.0 # 往右出房间的兜底超时(秒)
+    walk_left_timeout: 4.0  # 往左到选图传送门的兜底超时(秒)
+    # 选图界面左侧信息面板区域 (x,y,w,h 比例)，用来读「入场时消耗疲劳值」和材料需求/持有；留空用默认
+    # selection_panel_region: [0.040, 0.30, 0.250, 0.55]
+  loading:
+    timeout: 0.4            # 读条兜底：LOADING 状态多少秒后没敌人/门也开始往右走（0.4 几乎无感）
+  rooms:
+    clear_frames: 8         # 连续多少帧没有怪才算本间清空
+    change_motion: 25.0     # 推进中帧差超过此值视为进入新房间
+    planner: minimap        # rightward(默认，一路向右) / minimap(朝小地图上的 BOSS 推进，右上角面板)
+  town_recovery:
+    interval: 15.0          # 意外回城时多少秒用 OCR 检查一次（全屏 OCR 单次近 1 秒，别设太小；0=关闭）
+    max_attempts: 3         # 连续多少次"回城→自动重进图→又失败"后停程序
+
+# ---- 战斗 ----
+combat:
+  attack_range: 150         # 攻击范围(像素，X轴)
+  attack_vertical_range: 80 # 攻击纵向容差(像素，Y轴)
+  skill_range: 40           # 靠近到怪物**边缘**这个距离内才放技能，远了先靠近；0 = 贴脸才放
+  # 遇到某类目标时一次放几个技能；未列出的类别只普攻不放技能
+  ability_labels:
+    monster: 1
+    boss: 2
+    boss_minimap: 2
+  trigger_interval: 1.0     # 技能触发节流间隔(秒)，防止同一次遭遇瞬间倾泻
+  enter_frames: 2           # 连续 N 帧检测到敌人才进战斗（防抖，太小会 COMBAT/PLAYING 来回抖）
+  exit_frames: 8            # 连续 M 帧没有敌人才退出战斗
+  excluded_keys: [q]        # 这些键不参与技能释放（q 在神秘商店里是「出售」，误按会把背包物品卖掉）
+  approach_threshold: 150   # 靠近阈值(判断是否在正前方，像素)
+  attack_interval: 0.15     # 攻击间隔(秒)
+  screen_edge_margin: 100   # 离屏幕左右边缘小于此像素就不再朝那个方向走（防止贴边模型漏检→位置退回屏幕中心→连环误判）
+  allow_vertical_move: false # 是否允许上下移动；false = 只走左右（纵向不稳，往下走还会钻进底部技能栏遮住角色）
+  reference_distance: 150   # 像素：角色 press_sleep 对应的参考距离
+  max_hold: 1.2             # 单次定时按住时长上限(秒)，超过则改为持续按住
+
+# ---- 白图导航 ----
+# rooms = 房间推进 + 路径规划（普通白图）
+# doors = 小地图 + 地面传送圆环（生命巡礼/风暴逆鳞）
+white_map:
+  navigation: rooms         # rooms / doors
+  minimap:
+    region: null            # 小地图区域 (x, y, w, h) 按屏幕比例；留空/null 用默认校准值
+    interval: 0.12          # 小地图采样间隔(秒)
+    timeout: 1.5            # 小地图连续不可用多少秒后退回"向右推进"
+    room_change_radius: 8.0 # 小地图玩家格位移超过此值视为换了房间
+  door:
+    stable_frames: 4        # 门候选连续稳定多少帧才认为是真地面圆环
+    window_frames: 8        # 门检测的滑动窗口帧数
+    stability_radius: 16.0  # 稳定圆环判定：圆心在窗口内的最大位移(像素)
+    wait_seconds: 0.45      # 房间清空后等多少秒再开始找门/追门
+    track_radius: 60.0      # 门移动超过此距离重新找门（像素）
+  enter:
+    radius: 26.0            # 角色与圆环圆心的水平距离小于此值视为踩上圆环(像素)
+    vertical_tolerance: 45.0 # 角色与圆环脚底位置纵向容忍(像素)
+    timeout: 2.5            # 踩上圆环后多少秒没换房间就放弃这扇门重找
+    foot_offset: 45         # 角色中心比脚底高多少像素（用来对齐圆环地面）
+
+# 神秘商店（随机出现，不是每局都有）
+# 只在通关提示（按 F10 再次挑战）之前检查一次 —— 全屏 OCR 一次近 1 秒，逐帧轮询会把主循环拖到约 0.5 帧/秒
+mystery_shop:
+  enabled: true
+  # 要购买的物品图标模板；商店里匹配到这些图标就双击购买
+  templates:
+    - "data/shop_templates/item_bag.png"
+    - "data/shop_templates/item_trade.png"
+    # item_bag3 = 只截图标本身（26x26），商店格子和背包格子的边框颜色不同也不影响
+    - "data/shop_templates/item_bag3.png"
+    - "data/shop_templates/item_bag5.png"
+  match_threshold: 0.5   # 模板匹配阈值，匹配不到就只关店（低阈值只在商店窗口区域内匹配，不会误点屏幕其他图标）
+  check_interval: 1.0    # 多少秒检查一次商店是否出现（force 检查时会跳过该节流）
+  close_key: esc         # 买完后关闭商店的按键
+  # 商店画面存档（文件名带日期，purchase 前/后各存一张），用来人工核对买得对不对
+  screenshot_dir: "data/shop_screenshots"
+
+# 背包满自动分解（公共功能，和地图无关）
+# 画面出现红色背包图标 = 背包满了：点图标 → 全选 → 分解 → ESC 退出。按「再次挑战(F10)」之前会检查一次
+bag_cleaner:
+  enabled: true
+  icon_templates:
+    - "data/ui_templates/bag_full_icon.png"  # 背包满图标模板
+  match_threshold: 0.72   # 图标模板匹配阈值
+  close_key: esc          # 分解完关闭窗口
+  check_interval: 1.0     # 两次检查至少间隔秒数
+  cooldown: 3.0           # 处理完一次后的冷却
+  open_timeout: 3.0       # 点图标后等窗口弹出的上限
+  disassemble_wait: 3.0   # 点「分解」后等几秒再按 ESC（分解要跑几秒，按早了会把「再次挑战」也取消）
+
+# 翻牌配置
+card_flip:
+  enabled: true
+  purple_priority: true    # 紫卡优先
+  random_selection: true   # 无紫卡时随机选择
+
+# 卡住检测与分级恢复配置：检测到卡住后 探测 → 动作 → 复检 → 升级（确定性升级，非随机）
+stuck_recovery:
+  motion_threshold: 1.0    # 缩放灰度帧间平均绝对差(0-255)低于此值视为"没动"
+  stuck_frames: 6          # 连续多少帧没动判定卡住
+  sample_width: 160        # 帧差采样宽度(像素)，高度按比例
+  crop_top_ratio: 0.12     # 比较时忽略顶部 HUD 的比例
+  crop_bottom_ratio: 0.22  # 比较时忽略底部技能栏的比例
+  stage_duration: 0.45     # 每级恢复动作的最短观察时长(秒)
+  max_stages: 4            # 级数: 反向脱离 / 换向绕行 / 跳跃 / 释放重试
+  timeout: 8.0             # 单次恢复总超时(秒)
+  cooldown: 5.0            # 恢复结束后的冷却时间(秒)
+  attempt_reset: 3.0       # 正常移动多少秒后把升级级数降回 0
+  jump_key: space          # 跳跃键
+
+# OCR配置 (基于RapidOCR/ONNX Runtime)
+ocr:
+  enabled: true            # 是否启用OCR检测
+  use_gpu: false           # 走 GPU 需要 onnxruntime-gpu 且版本与 torch CUDA/cuDNN 对上（torch 2.5.x/cu121 + cuDNN9 → onnxruntime-gpu 1.20.2）；不可用时自动回落 CPU
+  # ONNX模型路径配置（可选，留空使用内置模型）
+  det_model_dir: ""        # 文本检测模型路径
+  rec_model_dir: ""        # 文本识别模型路径
+  cls_model_dir: ""        # 文本方向分类模型路径

@@ -1,0 +1,10 @@
+# 硬件档：high（CUDA 高配）。由 config/default.yaml 的 profile 字段选中，
+# 或命令行 --profile 指定（此时连 profile 名 => 游戏插件专属 profiles/high.yaml 也会叠加合并）
+profile: high
+
+capture:
+  backend: dxgi     # 屏幕捕获方法: dxgi(DXGI，失败自动回退 mss) / mss
+
+detection:
+  device: cuda      # 推理设备: cuda（用 ultralytics/torch）
+  backend: ultralytics  # 推理后端: ultralytics / onnxruntime(仅 cpu)

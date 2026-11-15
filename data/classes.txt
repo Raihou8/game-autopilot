@@ -1,0 +1,7 @@
+boss
+player
+monster
+door
+coin
+door_boss
+xunli

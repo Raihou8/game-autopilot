@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.idea/
+.pytest_cache/
+.ruff_cache/
+logs/
+data/screenshots/
+data/shop_screenshots/
+*.log
+/.commandcode/
+/data/character_runs.json
+
+# 模型权重体积大且更新频繁，不入库（见 models/README.md）
+models/*.pt
+models/*.onnx
+models/*.pth
+models/*.engine
+models/*.safetensors
+
+# 游戏专属文档只在本地维护
+docs/games/

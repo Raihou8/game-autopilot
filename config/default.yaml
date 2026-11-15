@@ -1,0 +1,52 @@
+# 通用配置（游戏无关部分），由 src/game_autopilot/core/config.py 校验
+
+plugin: dnf        # 加载的游戏插件（目前只有 dnf）
+profile: high      # 默认硬件档：high / cpu；命令行 --profile 可覆盖
+
+window:
+  title: "地下城与勇士：创新世纪"  # 游戏窗口标题，需要修改为实际游戏窗口名
+
+runtime:
+  target_fps: 30   # 目标帧率（CUDA 下两个 YOLO 合计约 32ms/帧，30 帧是上限；CPU 用 profiles/cpu.yaml 改到 10）
+  max_consecutive_errors: 10  # 连续错误多少次后停程序
+
+capture:
+  backend: dxgi     # 屏幕捕获方法: dxgi(DXGI，实测快约 6x，失败自动回退 mss) / mss
+  monitor: 1        # 显示器索引 (1 = 主显示器)
+
+detection:
+  device: cuda      # 推理设备: cuda 或 cpu
+  backend: ultralytics  # 推理后端: ultralytics(CUDA/torch) / onnxruntime(仅 cpu 设备可用，模型必须是 .onnx)
+  cpu_threads: 0    # ONNX 推理线程数(intra_op)；0 = 用默认值
+  models:
+    main:
+      path: "models/best_10cls_v6.pt"  # 主模型路径
+      conf_threshold: 0.6  # 置信度阈值
+      iou_threshold: 0.5   # IOU 阈值
+      # 可选：classes(只检测指定类别 id 列表) / imgsz(输入边长) / max_det(单帧最大检测数) / class_names(类名覆盖)
+
+controls:
+  humanize: true              # 添加人性化延迟（防检测）
+  random_delay_range: [0.02, 0.08]  # 随机延迟范围(秒)
+  mouse_speed: 0.2            # 鼠标移动时长系数，实际时长 = mouse_speed × (距离/500)，上限 0.3 秒
+  smooth_mouse: true          # 鼠标平滑移动（贝塞尔曲线 + 随机控制点），关闭则直接瞬移
+  hotkeys:
+    start: f1       # 启动热键
+    pause: f2       # 暂停热键
+    stop: f3        # 停止热键
+
+debug:
+  enabled: false              # 调试模式（平时关闭：可视化绘制是纯 CPU 活）
+  show_detections: false      # 显示检测框（排查时再开）
+  show_fps: false             # 显示FPS
+  show_state: false           # 显示状态
+  telemetry: false            # 每帧写一行 JSONL 遥测（排查时再开，--telemetry 也可打开）
+  telemetry_path: "logs/telemetry.jsonl"  # 遥测输出路径
+  save_screenshots: false     # 保存截图（平时关闭，排查时再开）
+  screenshot_interval: 10     # 截图间隔(帧)
+  screenshot_dir: "data/screenshots"  # 截图输出目录
+
+logging:
+  level: INFO       # 日志级别: DEBUG, INFO, WARNING, ERROR
+  dir: logs         # 日志目录
+  console: true     # 是否同时输出到控制台

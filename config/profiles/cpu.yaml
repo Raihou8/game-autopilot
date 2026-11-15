@@ -1,0 +1,26 @@
+# 硬件档：cpu（无 CUDA 机器）。由 config/default.yaml 的 profile 字段选中，
+# 或命令行 --profile 指定（此时连 profile 名 => 游戏插件专属 profiles/cpu.yaml 也会叠加合并）
+profile: cpu
+
+runtime:
+  target_fps: 10    # CPU 上 YOLO 跑不满 30 帧，降到 10
+
+capture:
+  backend: mss      # 屏幕捕获方法: mss（DXGI 需要 GPU/驱动支持，CPU 机器用 mss）/ dxgi
+
+detection:
+  device: cpu       # 推理设备: cpu
+  backend: onnxruntime  # 推理后端: onnxruntime（CPU 专用，模型必须是 .onnx）
+  cpu_threads: 2    # ONNX 推理线程数(intra_op)；0 = 用默认值
+  models:
+    main:
+      path: "models/best_monster_all_v4_640.onnx"  # 主模型 (ONNX 版)
+      imgsz: 640    # 输入边长（像素）
+      conf_threshold: 0.6  # 置信度阈值
+      iou_threshold: 0.5   # IOU 阈值
+    # 第二个模型：只认怪/角色，深渊里检测更稳；没有可注释掉整段
+    monster:
+      path: "models/best_7cls_v1_640.onnx"  # 怪物模型 (ONNX 版)
+      imgsz: 640    # 输入边长（像素）
+      conf_threshold: 0.6  # 置信度阈值
+      iou_threshold: 0.5   # IOU 阈值
