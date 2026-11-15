@@ -21,6 +21,18 @@ models/
 
 类别定义以 `data/classes.txt` 或模型自身的 `names` 为准。
 
+## 正式版本
+
+当前代码版本对应 `v0.1.0`，使用 `best_10cls_v6.pt`。
+
+- 发布页：<https://github.com/Raihou8/game-autopilot/releases>
+- Release 资产：`best_10cls_v6.pt`
+- SHA256：`A4FC6618B249D85B0F786C2721FD9F4E96924BC15C7C0DD29585C684FA875AA1`
+- 下载后放到 `models/best_10cls_v6.pt`
+
+同目录的 `best_10cls_v6.pt.sha256` 可用于校验。发布新模型时优先发新的 Release，
+不要把权重改回提交到 Git。
+
 ## 获取与更新
 
 1. 从训练产物、团队共享目录或 Release 下载对应 `.pt` / `.onnx`。
