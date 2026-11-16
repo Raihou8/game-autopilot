@@ -21,3 +21,6 @@ models/*.safetensors
 
 # 游戏专属文档只在本地维护
 docs/games/
+
+# 标签审计生成物（本地调试）
+data/audit/

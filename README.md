@@ -16,11 +16,11 @@
 DNF 是内置插件，代码在 `games/dnf/`。目前支持深渊和白图。
 
 ```bash
+uv run autopilot --mode white_map                         # 默认 doors：找门
 uv run autopilot --mode white_map --white-map-nav rooms   # 房间推进 + 规划器
-uv run autopilot --mode white_map --white-map-nav doors   # 小地图 + 地面圆环
 ```
 
-`rooms` 用于普通白图；`doors` 用于生命巡礼/风暴逆鳞，两者都归 `white_map`。
+白图默认 `doors`（小地图 + 地面传送圆环）；普通房间推进用 `rooms`。两者都归 `white_map`，进图/回城/换人按 `dnf.white_map.dungeon_name` 校验是否在图内。
 
 - **战斗**：最近目标选择、边缘距离判断、技能冷却调度、普攻兜底、目标短暂丢失记忆、方向锁定抗抖
 - **深渊**：清房 → 推进 → Boss → 通关提示 → 拾取 → F10 继续
@@ -53,6 +53,38 @@ uv run autopilot --mode white_map --white-map-nav doors   # 小地图 + 地面�
 - 策略不直接按键，只产出语义动作（`Move` / `Attack` / `UseAbility` / `Press` / `Click`）
 - 工作流互斥于策略；所有等待使用 `Timers`，不阻塞主循环
 - 感知输出语义化的 `Observation`，核心不认识具体的模型类别
+
+### 模仿学习（可选）
+
+`learn/` 提供"用人工演示学刷图过程"的完整链路，与语义动作并存、可 A/B、可整体关闭。它学的是**刷图过程**（战斗 + 推进）；通关、换人、结算、商店等宏流程仍由确定性的 `flows/` 负责，不进模型。
+
+为什么需要它：语义动作每帧只能表达一个动作，无法表达"跑动中同时丢技能 / 斜向走位 / 技能取消后摇"，所以手工策略的节奏必然是均匀的。学习层改用**原始按键级动作**（每帧按住哪些键 + 按下沿），这类操作才表达得出来。
+
+| 阶段 | 入口 | 说明 |
+|---|---|---|
+| 录制 | `tools/record_demos.py` | 低级键盘钩子按时间戳记原始按键，过滤注入事件；逐帧复用同一套感知提特征 |
+| 建库 | `tools/build_dataset.py` | 切窗口、估计动作对齐偏移（人的反应延迟）、算归一化统计 |
+| 训练 | `game_autopilot.learn.train` | 双头（方向分类 + 按键多标签）、动作分块 + 历史帧；**独立 venv，不进运行时依赖** |
+| 推理 | `game_autopilot.learn.policy` | ONNX Runtime，只发按键差量；置信度低或加载失败时回退确定性策略 |
+
+一致性要求（改错会静默出问题，不会报错）：
+
+- 特征顺序写进模型元数据，加载时与当前代码比对，不一致直接拒绝加载
+- 推理必须套用训练时的 `mean`/`std`，否则表现成"模型很笨"而不是报错
+- 窗口尺寸与系统缩放录制和推理必须一致，坐标是归一化的
+- 动作空间不含 `F10`/`F11`/`F12`/`ESC`，误按会吞掉一次通关
+
+```bash
+uv run python tools/record_demos.py      # 录制（F8 开/关一局，F9 丢弃）
+uv run python tools/build_dataset.py     # 建库
+uv run python tools/smoke_learn.py       # 不依赖 torch/游戏的契约自检
+```
+
+小地图通道是否纳入特征由 `white_map.navigation` 决定（`doors` 需要），录制、推理、感知共用 `perception.needs_minimap()` 这一个判据——用命令行开关会让录制的特征维度和推理对不上。
+
+`config/games/dnf/default.yaml` 的 `learned.enabled` 打开后接管刷图；`learned.mimic: true` 是影子模式，只推理不发键、只记分歧率，用来判断数据够不够。
+
+## DNF 自动化能力
 
 ### 扩展点
 

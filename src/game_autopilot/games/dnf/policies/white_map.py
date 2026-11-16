@@ -26,6 +26,7 @@ class WhiteMapPolicy(AbyssPolicy):
             room_change_motion=rooms.change_motion,
         )
         self._room_serial = session.run_serial
+        log.info("白图导航：rooms（规划器=%s）", planner.describe())
         super().__init__(
             config,
             combat,

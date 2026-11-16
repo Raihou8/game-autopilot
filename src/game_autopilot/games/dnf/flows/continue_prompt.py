@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import unicodedata
+
 from ....core.session import StepContext, WorkflowPolicy, WorkflowStatus
 from ....core.vision.ocr import TextItem
 from ..config import DnfConfig
@@ -23,6 +25,10 @@ class ContinuePromptWorkflow:
     id = "continue_prompt"
     display_name = "继续提示"
     policy = WorkflowPolicy(priority=80, timeout=90.0, max_attempts=1, cooldown=1.0)
+
+    # 模型比文字快：提示框刚出现时 OCR 可能还没读到文字，允许短时间重试。
+    CONFIRM_TIMEOUT = 3.0
+    CONFIRM_MAX_ATTEMPTS = 10
 
     def __init__(
         self,
@@ -49,6 +55,8 @@ class ContinuePromptWorkflow:
         self._prompt_dets: list[TextItem] = []
         self._prompt_lost = False
         self._confirmed = False
+        self._confirm_missed_at: float | None = None
+        self._confirm_attempts = 0
 
     def reset(self) -> None:
         self._phase = "idle"
@@ -57,8 +65,13 @@ class ContinuePromptWorkflow:
         self._prompt_dets = []
         self._prompt_lost = False
         self._confirmed = False
+        self._reset_confirm()
         self._bag.reset()
         self._shop.reset()
+
+    def _reset_confirm(self) -> None:
+        self._confirm_missed_at = None
+        self._confirm_attempts = 0
 
     def is_active(self, ctx: StepContext) -> bool:
         if self._session.switch_requested:
@@ -91,6 +104,7 @@ class ContinuePromptWorkflow:
             self._prompt_dets = []
             self._prompt_lost = False
             self._confirmed = False
+            self._reset_confirm()
             self._bag.reset()
             self._shop.reset()
             self._armed = True
@@ -148,23 +162,41 @@ class ContinuePromptWorkflow:
             self._armed = False
             return WorkflowStatus.FAILED
 
-        hit = next(
-            (
-                item
-                for item in dets
-                if any(keyword in item.text for keyword in PROMPT_KEYWORDS)
-            ),
-            None,
-        )
+        hit = next((item for item in dets if self._matches_prompt(item.text)), None)
         if hit is None:
+            now = ctx.frame.captured_at
+            if self._confirm_missed_at is None:
+                self._confirm_missed_at = now
+                self._confirm_attempts = 1
+                self._log.info("提示画面已出现，等待 OCR 确认")
+                return WorkflowStatus.RUNNING
+            self._confirm_attempts += 1
+            elapsed = now - self._confirm_missed_at
+            if (
+                elapsed < self.CONFIRM_TIMEOUT
+                and self._confirm_attempts <= self.CONFIRM_MAX_ATTEMPTS
+            ):
+                length = len(dets)
+                self._log.debug(
+                    "提示 OCR 暂未命中（第 %d 次，%d 条文本）",
+                    self._confirm_attempts,
+                    length,
+                )
+                return WorkflowStatus.RUNNING
+            texts = [item.text.strip() for item in dets if item.text.strip()]
             self._log.warning(
-                "模型报告了继续提示，但 OCR 未确认；忽略本次"
+                "提示 OCR 连续 %d 次未确认（%.1fs），忽略本次；识别文本：%s",
+                self._confirm_attempts,
+                elapsed,
+                texts[:12],
             )
             self._armed = False
+            self._reset_confirm()
             return WorkflowStatus.FAILED
 
         self._prompt_dets = dets
         self._confirmed = True
+        self._reset_confirm()
         self._log.info("继续提示已确认：%s", hit.text)
         self._phase = "bag"
         return WorkflowStatus.RUNNING
@@ -244,18 +276,16 @@ class ContinuePromptWorkflow:
         except Exception as error:
             self._log.warning("提示复核 OCR 失败：%s", error)
             return False
-        hit = next(
-            (
-                item
-                for item in dets
-                if any(keyword in item.text for keyword in PROMPT_KEYWORDS)
-            ),
-            None,
-        )
+        hit = next((item for item in dets if self._matches_prompt(item.text)), None)
         if hit is None:
             return False
         self._prompt_dets = dets
         return True
+
+    @staticmethod
+    def _matches_prompt(text: str) -> bool:
+        normalized = "".join(unicodedata.normalize("NFKC", text or "").split())
+        return any(keyword in normalized for keyword in PROMPT_KEYWORDS)
 
     def _pickup(self, ctx: StepContext) -> WorkflowStatus:
         if not ctx.io.press("pickup"):

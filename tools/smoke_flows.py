@@ -209,6 +209,46 @@ def main() -> int:
     assert io.stops >= 1, "进入提示时没有释放方向键"
     assert io.presses[0] == "pickup", io.presses
     assert "continue" in io.presses, io.presses
+    assert ContinuePromptWorkflow._matches_prompt("是否 继续？")
+
+    # 提示框刚出现时 OCR 可能晚一帧：第一次未命中必须重试，不能直接判失败。
+    class SequenceOcr:
+        def __init__(self, responses):
+            self.responses = responses
+            self.index = 0
+
+        def is_available(self):
+            return True
+
+        def read(self, image):
+            index = min(self.index, len(self.responses) - 1)
+            self.index += 1
+            return self.responses[index]
+
+    seq_ocr = SequenceOcr(
+        [[], [TextItem("是否继续", 0.9, (500, 100, 700, 130), (600, 115))]]
+    )
+    retry_now = [350.0]
+    retry_ctx = make_ctx(
+        np.zeros((360, 640, 3), dtype=np.uint8),
+        prompt_obs,
+        retry_now,
+        FakeIO(),
+        ocr=seq_ocr,
+    )
+    retry_prompt = ContinuePromptWorkflow(
+        DnfConfig(),
+        DnfSession(max_runs=10),
+        log,
+        FakeStep("bag"),
+        FakeStep("shop"),
+        FakeFatigue(),
+    )
+    assert retry_prompt.step(retry_ctx) == WorkflowStatus.RUNNING
+    assert retry_prompt._armed, "OCR 首帧未命中不应解除武装"
+    retry_now[0] += 0.2
+    assert retry_prompt.step(retry_ctx) == WorkflowStatus.RUNNING
+    assert retry_prompt._phase == "bag"
 
     # 商店打开后模型暂时检不到 menu：必须先把商店处理完并关闭，不能直接 reset。
     class LostPromptShop:

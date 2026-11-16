@@ -48,7 +48,7 @@ uv run autopilot --check-config
 3. `capture.backend`：`dxgi`（默认）或 `mss`；DXGI 初始化失败会自动回退 mss
 4. `dnf.dungeon.target`：目标副本名，必须能在选图界面 OCR 到，否则不会进图
 5. `dnf.characters.roles`：角色列表；技能键、移速、疲劳下限都从这里读
-6. `dnf.dungeon.mode`：支持 `abyss`（深渊）/ `white_map`（白图）；生命巡礼/风暴逆鳞也用 `white_map`，用 `dnf.white_map.navigation: rooms|doors` 切换两套白图导航
+6. `dnf.dungeon.mode`：支持 `abyss`（深渊）/ `white_map`（白图）；生命巡礼/风暴逆鳞也用 `white_map`。白图默认 `dnf.white_map.navigation: doors`（找门），并用 `dnf.white_map.dungeon_name` 校验副本名（如「生命巡礼」）；要对比普通房间推进用 `rooms` 或 `--white-map-nav rooms`
 7. `controls.hotkeys`：`start=F1`、`pause=F2`、`stop=F3`
 
 命令行覆盖（不改 YAML）：
