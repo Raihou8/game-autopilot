@@ -26,7 +26,9 @@ class ContinuePromptWorkflow:
     display_name = "继续提示"
     policy = WorkflowPolicy(priority=80, timeout=90.0, max_attempts=1, cooldown=1.0)
 
-    # 模型比文字快：提示框刚出现时 OCR 可能还没读到文字，允许短时间重试。
+    # 模型比文字快：提示框刚出现时 OCR 可能还没读到文字，允许重试。
+    # 至少 5 次，避免提示文字晚渲染/首帧 OCR 漏读就直接放弃。
+    MIN_CONFIRM_ATTEMPTS = 5
     CONFIRM_TIMEOUT = 3.0
     CONFIRM_MAX_ATTEMPTS = 10
 
@@ -173,8 +175,11 @@ class ContinuePromptWorkflow:
             self._confirm_attempts += 1
             elapsed = now - self._confirm_missed_at
             if (
-                elapsed < self.CONFIRM_TIMEOUT
-                and self._confirm_attempts <= self.CONFIRM_MAX_ATTEMPTS
+                self._confirm_attempts < self.MIN_CONFIRM_ATTEMPTS
+                or (
+                    elapsed < self.CONFIRM_TIMEOUT
+                    and self._confirm_attempts <= self.CONFIRM_MAX_ATTEMPTS
+                )
             ):
                 length = len(dets)
                 self._log.debug(
