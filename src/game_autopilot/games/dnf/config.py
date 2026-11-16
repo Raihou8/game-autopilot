@@ -152,6 +152,9 @@ class CombatSettings(_Strict):
 
 
 class DoorSettings(_Strict):
+    source: Literal["model", "hsv", "both"] = "model"
+    confidence: float = Field(0.5, ge=0, le=1)
+    merge_radius: float = Field(24.0, gt=0)
     stable_frames: int = Field(4, ge=1)
     window_frames: int = Field(8, ge=1)
     stability_radius: float = Field(16.0, gt=0)
@@ -164,6 +167,10 @@ class PathEnterSettings(_Strict):
     vertical_tolerance: float = Field(45.0, gt=0)
     timeout: float = Field(2.5, gt=0)
     foot_offset: int = 45
+    vertical_scout: bool = True
+    vertical_scout_step: float = Field(60.0, gt=0)
+    vertical_scout_timeout: float = Field(1.8, gt=0)
+    vertical_scout_settle: float = Field(0.35, ge=0)
 
 
 class MinimapSettings(_Strict):
@@ -171,10 +178,13 @@ class MinimapSettings(_Strict):
     interval: float = Field(0.12, gt=0)
     timeout: float = Field(1.5, ge=0)
     room_change_radius: float = Field(8.0, gt=0)
+    question_template: str = "data/ui_templates/minimap_question.png"
+    question_threshold: float = Field(0.75, ge=0, le=1)
 
 
 class WhiteMapSettings(_Strict):
-    navigation: Literal["rooms", "doors"] = "rooms"
+    navigation: Literal["rooms", "doors"] = "doors"
+    dungeon_name: str = "生命巡礼"
     minimap: MinimapSettings = Field(default_factory=MinimapSettings)
     door: DoorSettings = Field(default_factory=DoorSettings)
     enter: PathEnterSettings = Field(default_factory=PathEnterSettings)

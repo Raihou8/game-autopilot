@@ -4,17 +4,23 @@
 1. 竖直亮青色光柱；
 2. 地面上的亮青色圆环（更可靠，光柱会被伤害数字/技能特效打断）。
 
-这里只输出圆环地面坐标；方向选择由策略层按小地图决定。
+实机 61 帧标注对比：YOLO 的 `door` 类召回 100%（置信度 0.6 仍全中），
+而按颜色找光柱的旧实现只有 55.7%，且无标注帧上大量误检。所以默认优先用
+模型检测（`doors_from_entities`），颜色检测只作为模型没检出时的兜底。
+方向选择由策略层按小地图决定。
 """
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+
+# 模型里代表出口门的标签
+MODEL_DOOR_LABELS = ("door", "boss_door")
 
 
 @dataclass
@@ -26,6 +32,51 @@ class Door:
     ring_width: int = 0
     pillar_box: Optional[Tuple[int, int, int, int]] = None
     ring_box: Optional[Tuple[int, int, int, int]] = None
+
+    @classmethod
+    def from_detection(
+        cls, bbox: Tuple[int, int, int, int], kind: str, confidence: float
+    ) -> "Door":
+        """模型框 -> 门。框底边就是光柱落脚的地面，也就是传送圆环所在高度。"""
+        x0, y0, x1, y1 = bbox
+        return cls(
+            x=(x0 + x1) // 2,
+            y=y1,
+            kind=kind,
+            score=confidence,
+            ring_width=max(0, x1 - x0),
+            pillar_box=(x0, y0, x1 - x0, y1 - y0),
+        )
+
+
+def doors_from_entities(
+    entities: Iterable,
+    min_confidence: float = 0.5,
+    merge_radius: float = 24.0,
+    labels: Sequence[str] = MODEL_DOOR_LABELS,
+) -> List[Door]:
+    """把模型检出的门实体转成 Door，并合并同一扇门的重复框。"""
+    doors: List[Door] = []
+    wanted = {label.lower() for label in labels}
+    for entity in entities:
+        if str(getattr(entity, "label", "")).lower() not in wanted:
+            continue
+        confidence = float(getattr(entity, "confidence", 0.0))
+        if confidence < min_confidence:
+            continue
+        door = Door.from_detection(tuple(entity.bbox), entity.label, confidence)
+        for index, existing in enumerate(doors):
+            if (
+                abs(existing.x - door.x) <= merge_radius
+                and abs(existing.y - door.y) <= merge_radius
+            ):
+                if door.score > existing.score:
+                    doors[index] = door
+                break
+        else:
+            doors.append(door)
+    doors.sort(key=lambda item: -item.score)
+    return doors
 
 
 class DoorPortalDetector:
@@ -187,14 +238,16 @@ def choose_door(
     # 左/右按最靠边的“宽圆环/光柱”选；上/下按离角色 x 最近的圆环选。
     px = player_center[0] if player_center else None
     if expected_direction in ("up", "down"):
-        # 上下门的圆环在房间中间，不按 y 高低判断；选离角色 x 最近、
-        # 圆环更宽的候选（地板亮带里混着冰晶/技能残留）。
+        # 上下门的门在地板中间，不按 y 高低判断；选离角色 x 最近、
+        # 圆环更宽的候选。离角色 x 太远的都是左右侧门，不能拿来当上下门。
         floor = [door for door in doors if door.y >= 240] or list(doors)
         near = [
             door for door in floor if px is None or abs(door.x - px) <= 120
-        ] or floor
+        ]
+        if px is not None and not near:
+            return None
         return min(
-            near,
+            near or floor,
             key=lambda door: (
                 abs(door.x - px) if px is not None else 0,
                 -door.ring_width,

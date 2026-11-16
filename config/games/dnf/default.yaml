@@ -108,23 +108,37 @@ combat:
 # rooms = 房间推进 + 路径规划（普通白图）
 # doors = 小地图 + 地面传送圆环（生命巡礼/风暴逆鳞）
 white_map:
-  navigation: rooms         # rooms / doors
+  navigation: doors         # doors(找门) / rooms(房间推进)
+  dungeon_name: "生命巡礼"  # 白图副本名；进图/回城/换人都按它校验是否在图内
   minimap:
-    region: null            # 小地图区域 (x, y, w, h) 按屏幕比例；留空/null 用默认校准值
+    # 小地图搜索区 (x, y, w, h) 按屏幕比例。窗口锚定右上角但会随地图形状伸缩，
+    # 这里给的是“必须覆盖窗口最大范围”的搜索区，面板本身每帧动态定位。
+    region: null            # 留空/null 用默认校准值
     interval: 0.12          # 小地图采样间隔(秒)
-    timeout: 1.5            # 小地图连续不可用多少秒后退回"向右推进"
-    room_change_radius: 8.0 # 小地图玩家格位移超过此值视为换了房间
+    timeout: 1.5            # 小地图连续不可用多少秒后改为只按门推进
+    room_change_radius: 8.0 # 小地图角色标记位移超过此值视为换了房间
+    # 闪烁的问号 = 下一个要进入的房间。图标是固定尺寸，用实机截图做模板匹配
+    question_template: "data/ui_templates/minimap_question.png"
+    question_threshold: 0.75 # 问号模板匹配阈值；低于此值视为问号处于闪烁暗帧
   door:
-    stable_frames: 4        # 门候选连续稳定多少帧才认为是真地面圆环
-    window_frames: 8        # 门检测的滑动窗口帧数
-    stability_radius: 16.0  # 稳定圆环判定：圆心在窗口内的最大位移(像素)
+    source: model           # model(用 YOLO 的 door 类，实测召回 100%) / hsv(旧颜色检测) / both
+    confidence: 0.5         # 模型门的最低置信度
+    merge_radius: 24.0      # 同一扇门的重复框合并半径(像素)
+    stable_frames: 4        # 仅 hsv 源使用：连续稳定多少帧才认为是真门
+    window_frames: 8        # 仅 hsv 源使用：滑动窗口帧数
+    stability_radius: 16.0  # 仅 hsv 源使用：稳定判定半径(像素)
     wait_seconds: 0.45      # 房间清空后等多少秒再开始找门/追门
     track_radius: 60.0      # 门移动超过此距离重新找门（像素）
   enter:
-    radius: 26.0            # 角色与圆环圆心的水平距离小于此值视为踩上圆环(像素)
-    vertical_tolerance: 45.0 # 角色与圆环脚底位置纵向容忍(像素)
-    timeout: 2.5            # 踩上圆环后多少秒没换房间就放弃这扇门重找
-    foot_offset: 45         # 角色中心比脚底高多少像素（用来对齐圆环地面）
+    radius: 26.0            # 角色与门框底部中心水平距离小于此值视为到门(像素)
+    vertical_tolerance: 45.0 # 角色与门脚位置纵向容忍(像素)
+    timeout: 2.5            # 到达门前多少秒没换房间就放弃这扇门重找
+    foot_offset: 45         # 角色中心比脚底高多少像素（用来对齐门底部地面）
+    # 下一间在上/下方时，门可能被底部技能栏挡住：先沿该方向走到房间边缘把门露出来
+    vertical_scout: true
+    vertical_scout_step: 60.0     # 每帧按下该方向键对应的位移(像素)
+    vertical_scout_timeout: 1.8   # 最多排查多少秒(秒)
+    vertical_scout_settle: 0.35   # 到达边缘后停多久等门刷新(秒)
 
 # 神秘商店（随机出现，不是每局都有）
 # 只在通关提示（按 F10 再次挑战）之前检查一次 —— 全屏 OCR 一次近 1 秒，逐帧轮询会把主循环拖到约 0.5 帧/秒

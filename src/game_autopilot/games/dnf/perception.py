@@ -8,13 +8,11 @@ from ...core.observation import (
     Entity,
     EntityRole,
     Observation,
-    in_normalized_region,
 )
 from ...core.types import Frame
 from ...core.vision.base import RawDetection, run_detection
 from .config import DnfConfig, DungeonMode
 from .nav.minimap import MinimapParser
-from .nav.path_planner import MinimapPathPlanner
 
 
 class UiFlag(str, Enum):
@@ -64,12 +62,16 @@ class DnfPerception:
         self._fps = max(int(fps), 1)
         mode = config.dungeon.mode
         region = config.white_map.minimap.region
-        if mode == DungeonMode.WHITE_MAP and config.white_map.navigation == "doors":
-            self._minimap_region = region or MinimapParser.DEFAULT_REGION
-        elif mode == DungeonMode.WHITE_MAP and config.dungeon.rooms.planner == "minimap":
-            self._minimap_region = region or MinimapPathPlanner.REGION
+        # 门导航和“朝小地图 BOSS 推进”都要把小地图图标从真实目标里剔除。
+        # 小地图窗口会随地图形状伸缩，所以每帧用 MinimapParser 定位面板内容，
+        # 只把面板（含外圈标记）当禁区，避免误伤右上角屏幕里的真实角色/怪物。
+        if mode == DungeonMode.WHITE_MAP and (
+            config.white_map.navigation == "doors"
+            or config.dungeon.rooms.planner == "minimap"
+        ):
+            self._minimap = MinimapParser(region=region)
         else:
-            self._minimap_region = None
+            self._minimap = None
         self._allow_vertical = config.combat.allow_vertical_move
         self._vertical_limit = config.combat.attack_vertical_range
         self._present = False
@@ -87,6 +89,7 @@ class DnfPerception:
         buckets: dict[EntityRole, list[Entity]] = {role: [] for role in EntityRole}
         ui: set[str] = set()
         raw: dict[str, tuple[Entity, ...]] = {}
+        minimap_rect = self._minimap_rect(frame.image, screen)
 
         for model_name, result in results.items():
             mapped: list[Entity] = []
@@ -99,10 +102,7 @@ class DnfPerception:
                     ui.add(label.flag.value)
                 if label.name == "minimap_hero":
                     continue
-                if (
-                    self._minimap_region is not None
-                    and in_normalized_region(entity.center, self._minimap_region, screen)
-                ):
+                if minimap_rect is not None and self._in_rect(entity.center, minimap_rect):
                     continue
                 buckets[label.role].append(entity)
             raw[model_name] = tuple(mapped)
@@ -144,6 +144,26 @@ class DnfPerception:
             size=detection.size,
         )
         return entity, label
+
+    def _minimap_rect(self, image, screen):
+        if self._minimap is None:
+            return None
+        rect = self._minimap.content_rect(image)
+        if rect is None:
+            return None
+        # 外圈还要覆盖玩家箭头/BOSS 图标
+        margin = MinimapParser.MARKER_MARGIN
+        x, y, w, h = rect
+        x0 = max(0, x - margin)
+        y0 = max(0, y - margin)
+        x1 = min(screen[0], x + w + margin)
+        y1 = min(screen[1], y + h + margin)
+        return x0, y0, x1, y1
+
+    @staticmethod
+    def _in_rect(point, rect) -> bool:
+        x0, y0, x1, y1 = rect
+        return x0 <= point[0] <= x1 and y0 <= point[1] <= y1
 
     @staticmethod
     def _resolve_player(buckets: dict[EntityRole, list[Entity]]) -> Entity | None:

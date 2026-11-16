@@ -1,142 +1,197 @@
 """白图门导航（生命巡礼/风暴逆鳞）右上角小地图解析。
 
-小地图是固定 6×4 网格（1064x600 面板内约 x=1+18k, y=40+18k）：
-- 玩家箭头/红色 BOSS 吸附到最近的网格点；
-- 只连接相邻网格房间（上下左右），绝不产生斜线；
-- 房间是否已探索用绿色填充比例判断（玩家/BOSS 所在格强制保留）。
+实机帧校准结论：
+- 小地图窗口锚定在屏幕右上角，**窗口大小随地图形状变化**，
+  写死的固定区域（旧版 1064x600 下的 955,22,106,98）会切掉玩家标记和房间；
+- 蓝色箭头 = 当前角色所在房间；
+- 闪烁的问号 = 下一个要进入的房间（问号图标用模板匹配，按形状识别，
+  颜色阈值区分不开问号和房间填充）；
+- 红色牛头 = BOSS 房间。
 
-输出下一间该往哪个方向走。
+输出：问号房间相对角色房间的方向（left/right/up/down，按位移更大的轴取），
+问号找不到（闪烁的暗帧）时退回“朝 BOSS 房间”的方向。
 """
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
+# 问号模板：data/ui_templates 下的 18x18 实机截图
+DEFAULT_QUESTION_TEMPLATE = "data/ui_templates/minimap_question.png"
+# 模板匹配：UI 图标像素尺寸固定，只在 1.0 附近做少量缩放
+QUESTION_SCALES = (0.9, 1.0, 1.1, 1.2, 1.3)
+QUESTION_THRESHOLD = 0.75
+QUESTION_MIN_CONFIDENCE = 0.8
+
 
 @dataclass
 class MinimapState:
     panel: Tuple[int, int, int, int] = (0, 0, 0, 0)
     player: Optional[Tuple[int, int]] = None
+    question: Optional[Tuple[int, int]] = None
     boss: Optional[Tuple[int, int]] = None
     player_cell: Optional[Tuple[int, int]] = None
     boss_cell: Optional[Tuple[int, int]] = None
     next_direction: Optional[str] = None
+    content: Optional[Tuple[int, int, int, int]] = None
     rooms: List[Tuple[int, int]] = field(default_factory=list)
     edges: List[Tuple[Tuple[int, int], Tuple[int, int]]] = field(default_factory=list)
     path: List[Tuple[int, int]] = field(default_factory=list)
+    question_score: float = 0.0
     reason: str = ""
 
     @property
     def valid(self) -> bool:
         return self.player is not None
 
+    @property
+    def content_found(self) -> bool:
+        return self.content is not None
+
 
 class MinimapParser:
-    # (x, y, w, h) 比例；1064x600 下约 (955,22,106,98)
-    DEFAULT_REGION = (955 / 1064, 22 / 600, 106 / 1064, 98 / 600)
+    # 右上角搜索区（按屏幕比例）：覆盖窗口最大时的范围。
+    # 下边界 175px 以内即可，再往下是游戏场景（冰阶/草丛），会把绿色内容带脏。
+    DEFAULT_REGION = (860 / 1064, 8 / 600, 204 / 1064, 167 / 600)
 
-    # 面板内固定网格（1064x600 校准）
-    GRID_X0 = 1
-    GRID_Y0 = 40
-    GRID_PITCH = 18
-    GRID_COLS = 6
-    GRID_ROWS = 4
-    CELL_HALF = 6
+    # 房间/通道：亮绿色
+    GREEN_LOW = (35, 110, 40)
+    GREEN_HIGH = (70, 255, 255)
+    MIN_CONTENT_AREA = 12
 
-    def __init__(self, region: Optional[Sequence[float]] = None, **_ignored):
+    # 角色箭头：4x6 左右的蓝色小块。箭头会闪烁（暗帧 V 只有 90 左右），
+    # 也有偏白的亮色态，所以用两段掩码取并集。
+    PLAYER_LOW = (85, 130, 80)
+    PLAYER_HIGH = (115, 255, 255)
+    PLAYER_PALE_LOW = (85, 40, 140)
+    PLAYER_PALE_HIGH = (115, 130, 255)
+    PLAYER_MIN_AREA = 4
+    PLAYER_MAX_AREA = 80
+    PLAYER_MAX_SIZE = (14, 16)
+
+    # BOSS 牛头：8x8 左右的红色小块（常被切成几块，先膨胀再找）
+    BOSS_LOW = (0, 145, 85)
+    BOSS_HIGH = (10, 255, 255)
+    BOSS_LOW2 = (170, 145, 85)
+    BOSS_HIGH2 = (180, 255, 255)
+    BOSS_MIN_AREA = 15
+    BOSS_MAX_AREA = 600
+    BOSS_MAX_SIZE = (24, 24)
+    BOSS_DILATE = 3
+
+    # 标记离小地图内容的最大距离
+    MARKER_MARGIN = 26
+    # 问号与角色重合（已经在问号房间里）时的判定半径
+    SAME_CELL_RADIUS = 6.0
+
+    def __init__(
+        self,
+        region: Optional[Sequence[float]] = None,
+        question_template: Optional[str] = DEFAULT_QUESTION_TEMPLATE,
+        question_threshold: float = QUESTION_THRESHOLD,
+        **_ignored,
+    ):
         self.region = tuple(region) if region else self.DEFAULT_REGION
+        self.question_threshold = float(question_threshold)
+        self._question_template = self._load_template(question_template)
         self._last_state = MinimapState()
+
+    @staticmethod
+    def _load_template(path: Optional[str]):
+        if not path:
+            return None
+        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        return image if image is not None and image.size else None
+
+    def content_rect(self, image) -> Optional[Tuple[int, int, int, int]]:
+        """当前帧小地图面板内容的屏幕坐标（找不到返回 None）。
+
+        供感知层精确剔除小地图里的图标，避免把整块搜索区都当成禁区。
+        """
+        if image is None or getattr(image, "size", 0) == 0:
+            return None
+        x, y, w, h = self._panel_rect(image)
+        panel = image[y : y + h, x : x + w]
+        if panel.size == 0:
+            return None
+        content = self._content_box(self._green_mask(cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)))
+        if content is None:
+            return None
+        x0, y0, x1, y1 = content
+        return x + x0, y + y0, x1 - x0, y1 - y0
 
     def parse(
         self, image, previous_direction: Optional[str] = None
     ) -> MinimapState:
-        self._last_state = MinimapState()
+        state = MinimapState()
+        self._last_state = state
         if image is None or getattr(image, "size", 0) == 0:
-            self._last_state.reason = "无图像"
-            return self._last_state
+            state.reason = "无图像"
+            return state
 
-        panel_rect = self._panel_rect(image)
-        x, y, w, h = panel_rect
+        x, y, w, h = self._panel_rect(image)
+        state.panel = (x, y, w, h)
         panel = image[y : y + h, x : x + w]
         if panel.size == 0:
-            self._last_state.reason = "小地图区域为空"
-            return self._last_state
+            state.reason = "小地图区域为空"
+            return state
 
         hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
-        hue, sat, val = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        green = (hue >= 28) & (hue <= 90) & (sat >= 60) & (val >= 50)
-        yellow = (hue >= 15) & (hue < 40) & (sat >= 90) & (val >= 70)
-        walkable = cv2.bitwise_or(
-            green.astype(np.uint8), yellow.astype(np.uint8)
-        )
-        walkable = cv2.morphologyEx(
-            walkable, cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8)
-        )
+        green = self._green_mask(hsv)
+        content = self._content_box(green)
+        state.content = content
+        if content is None:
+            state.reason = "小地图无房间内容"
+            return state
 
-        player = self._find_player(hsv, green, w, h)
-        boss = self._find_boss(hsv)
+        center = (
+            (content[0] + content[2]) / 2.0,
+            (content[1] + content[3]) / 2.0,
+        )
+        margin = self._content_span(content) + self.MARKER_MARGIN
 
-        state = MinimapState(panel=panel_rect, player=player, boss=boss)
+        player = self._find_player(hsv, center, margin)
+        boss = self._find_boss(hsv, center, margin)
+        question, score = self._find_question(panel, content)
+        state.question_score = score
+
+        if player is not None:
+            state.player = (x + player[0], y + player[1])
+            state.player_cell = state.player
+        if boss is not None:
+            state.boss = (x + boss[0], y + boss[1])
+            state.boss_cell = state.boss
+        if question is not None:
+            state.question = (x + question[0], y + question[1])
+        state.rooms = self._room_centers(green)
+
         if player is None:
-            state.reason = "找不到玩家标记"
-            self._last_state = state
+            state.reason = "找不到角色标记"
             return state
 
-        player_cell = self._nearest_grid(player)
-        boss_cell = self._nearest_grid(boss) if boss else None
-        rooms = self._grid_rooms(green, player_cell, boss_cell)
-        state.player_cell = player_cell
-        state.boss_cell = boss_cell
-        state.rooms = rooms
-
-        boss_direction = self._boss_direction(player, boss)
-        if boss is None:
-            state.reason = "找不到 BOSS 标记"
-            state.next_direction = None
-            self._last_state = state
-            return state
-
-        graph_direction = None
-        if player_cell is not None and boss_cell is not None:
-            edges = self._build_edges(rooms, walkable)
-            state.edges = [
-                (rooms[i], rooms[j])
-                for i, neighbors in edges.items()
-                for j in neighbors
-                if i < j
-            ]
-            index = {cell: i for i, cell in enumerate(rooms)}
-            start = index.get(player_cell)
-            goal = index.get(boss_cell)
-            if start is not None and goal is not None:
-                path = self._bfs(edges, start, goal)
-                state.path = [rooms[i] for i in path]
-                if len(state.path) >= 2:
-                    graph_direction = self._direction(
-                        state.path[0], state.path[1]
-                    )
-
-        # 图方向只在与 BOSS 方位不冲突时采用；否则用 BOSS 方位。
-        if (
-            graph_direction
-            and boss_direction
-            and self._consistent(graph_direction, player, boss)
-        ):
-            direction = graph_direction
-        else:
-            direction = boss_direction or graph_direction
-
+        direction = None
+        if question is not None:
+            distance = self._distance(player, question)
+            if distance > self.SAME_CELL_RADIUS:
+                direction = self._direction(player, question)
+                state.reason = "问号房间"
+        if direction is None and boss is not None:
+            direction = self._direction(player, boss)
+            state.reason = (
+                "问号在角色房间/未找到，按 BOSS 房间"
+                if question is None
+                else "问号与角色同格，按 BOSS 房间"
+            )
+        if direction is None:
+            state.reason = "问号和 BOSS 都不可用"
         state.next_direction = direction or previous_direction
-        state.reason = "ok" if direction else "无可用路线"
-        self._last_state = state
         return state
 
-    # ---- 面板/标记 ----
+    # ---- 面板与标记 ----
 
     def _panel_rect(self, image) -> Tuple[int, int, int, int]:
         img_h, img_w = image.shape[:2]
@@ -147,139 +202,128 @@ class MinimapParser:
         h = max(1, int(round(rh * img_h)))
         return x, y, min(w, img_w - x), min(h, img_h - y)
 
-    def _find_player(self, hsv, green, w: int, h: int):
-        mask = cv2.inRange(
-            hsv, np.array([85, 140, 140]), np.array([130, 255, 255])
-        )
-        n, _, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
-        candidates = []
-        green_near = cv2.dilate(
-            green.astype(np.uint8), np.ones((5, 5), np.uint8)
-        )
-        for i in range(1, n):
-            x, y, cw, ch, area = stats[i]
-            if not (8 <= area <= 120 and 2 <= cw <= 12 and 3 <= ch <= 14):
-                continue
-            cx, cy = int(cents[i][0]), int(cents[i][1])
-            edge = cx <= 2 or cy <= 2 or cx >= w - 3 or cy >= h - 3
-            near_green = bool(
-                green_near[min(h - 1, max(0, cy)), min(w - 1, max(0, cx))]
-            )
-            score = area + (30 if near_green else 0) - (40 if edge else 0)
-            score -= abs(cw - 4) + abs(ch - 5)
-            candidates.append((score, cx, cy))
-        if not candidates:
-            return None
-        candidates.sort(reverse=True)
-        return candidates[0][1], candidates[0][2]
+    def _green_mask(self, hsv):
+        return cv2.inRange(
+            hsv, np.array(self.GREEN_LOW), np.array(self.GREEN_HIGH)
+        ).astype(bool)
 
-    def _find_boss(self, hsv):
+    def _content_box(self, green) -> Optional[Tuple[int, int, int, int]]:
+        """绿色房间/通道的外接框（用面积过滤掉噪点）。"""
+        count, _, stats, _ = cv2.connectedComponentsWithStats(
+            green.astype(np.uint8), 8
+        )
+        x0 = y0 = 10**6
+        x1 = y1 = -1
+        for index in range(1, count):
+            x, y, w, h, area = (int(value) for value in stats[index])
+            if area < self.MIN_CONTENT_AREA:
+                continue
+            x0, y0 = min(x0, x), min(y0, y)
+            x1, y1 = max(x1, x + w), max(y1, y + h)
+        if x1 < 0:
+            return None
+        return x0, y0, x1, y1
+
+    @staticmethod
+    def _content_span(box: Tuple[int, int, int, int]) -> float:
+        x0, y0, x1, y1 = box
+        return max(x1 - x0, y1 - y0) / 2.0 + 4.0
+
+    def _find_player(self, hsv, center, max_distance):
         mask = cv2.inRange(
-            hsv, np.array([0, 140, 70]), np.array([12, 255, 255])
+            hsv, np.array(self.PLAYER_LOW), np.array(self.PLAYER_HIGH)
         ) | cv2.inRange(
-            hsv, np.array([168, 140, 70]), np.array([180, 255, 255])
+            hsv, np.array(self.PLAYER_PALE_LOW), np.array(self.PLAYER_PALE_HIGH)
         )
-        n, _, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
+        return self._pick_marker(
+            mask,
+            center,
+            max_distance,
+            self.PLAYER_MIN_AREA,
+            self.PLAYER_MAX_AREA,
+            self.PLAYER_MAX_SIZE,
+        )
+
+    def _find_boss(self, hsv, center, max_distance):
+        mask = cv2.inRange(
+            hsv, np.array(self.BOSS_LOW), np.array(self.BOSS_HIGH)
+        ) | cv2.inRange(hsv, np.array(self.BOSS_LOW2), np.array(self.BOSS_HIGH2))
+        mask = cv2.dilate(
+            mask, np.ones((self.BOSS_DILATE, self.BOSS_DILATE), np.uint8)
+        )
+        return self._pick_marker(
+            mask,
+            center,
+            max_distance,
+            self.BOSS_MIN_AREA,
+            self.BOSS_MAX_AREA,
+            self.BOSS_MAX_SIZE,
+        )
+
+    @staticmethod
+    def _pick_marker(mask, center, max_distance, min_area, max_area, max_size):
+        """在离小地图内容中心 max_distance 内挑一个尺寸/面积符合的色块。"""
+        count, _, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
         best = None
-        for i in range(1, n):
-            area = int(stats[i, 4])
-            if area < 15:
+        best_score = float("inf")
+        for index in range(1, count):
+            x, y, w, h, area = (int(value) for value in stats[index])
+            if not (min_area <= area <= max_area):
                 continue
-            cx, cy = int(cents[i][0]), int(cents[i][1])
-            if best is None or area > best[0]:
-                best = (area, cx, cy)
-        return (best[1], best[2]) if best else None
+            if w > max_size[0] or h > max_size[1]:
+                continue
+            cx, cy = float(centers[index][0]), float(centers[index][1])
+            distance = ((cx - center[0]) ** 2 + (cy - center[1]) ** 2) ** 0.5
+            if distance > max_distance:
+                continue
+            score = distance - area * 0.1
+            if score < best_score:
+                best_score = score
+                best = (int(cx), int(cy))
+        return best
 
-    # ---- 固定网格 ----
-
-    def _nearest_grid(self, point, max_distance: float = 14.0):
-        if point is None:
-            return None
-        col = int(round((point[0] - self.GRID_X0) / self.GRID_PITCH))
-        row = int(round((point[1] - self.GRID_Y0) / self.GRID_PITCH))
-        if not (0 <= col < self.GRID_COLS and 0 <= row < self.GRID_ROWS):
-            return None
-        cell = (
-            self.GRID_X0 + col * self.GRID_PITCH,
-            self.GRID_Y0 + row * self.GRID_PITCH,
-        )
-        if self._distance(point, cell) > max_distance:
-            return None
-        return cell
-
-    def _cell_green_fraction(self, green, cell) -> float:
-        cx, cy = cell
-        half = self.CELL_HALF
-        h, w = green.shape[:2]
-        x0, x1 = max(0, cx - half), min(w, cx + half + 1)
-        y0, y1 = max(0, cy - half), min(h, cy + half + 1)
-        if x1 <= x0 or y1 <= y0:
-            return 0.0
-        region = green[y0:y1, x0:x1]
-        return float(region.mean()) if region.size else 0.0
-
-    def _grid_rooms(self, green, player_cell, boss_cell):
-        rooms = []
-        for row in range(self.GRID_ROWS):
-            for col in range(self.GRID_COLS):
-                cell = (
-                    self.GRID_X0 + col * self.GRID_PITCH,
-                    self.GRID_Y0 + row * self.GRID_PITCH,
+    def _find_question(self, panel, content):
+        """模板匹配问号图标；返回面板内坐标和匹配分数。"""
+        template = self._question_template
+        if template is None:
+            return None, 0.0
+        # 问号所在房间的绿色更暗，可能落在内容外接框外，搜索范围要比外接框宽
+        margin = self.MARKER_MARGIN
+        x0 = max(0, content[0] - margin)
+        y0 = max(0, content[1] - margin)
+        x1 = min(panel.shape[1], content[2] + margin)
+        y1 = min(panel.shape[0], content[3] + margin)
+        gray = cv2.cvtColor(panel[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        best_score = 0.0
+        best_point = None
+        for scale in QUESTION_SCALES:
+            width = int(round(template.shape[1] * scale))
+            height = int(round(template.shape[0] * scale))
+            if width >= gray.shape[1] or height >= gray.shape[0]:
+                continue
+            scaled = cv2.resize(template, (width, height), interpolation=cv2.INTER_AREA)
+            result = cv2.matchTemplate(gray, scaled, cv2.TM_CCOEFF_NORMED)
+            _, score, _, location = cv2.minMaxLoc(result)
+            if score > best_score:
+                best_score = float(score)
+                best_point = (
+                    x0 + location[0] + width // 2,
+                    y0 + location[1] + height // 2,
                 )
-                if self._cell_green_fraction(green, cell) >= 0.25:
-                    rooms.append(cell)
-        for cell in (player_cell, boss_cell):
-            if cell is not None and cell not in rooms:
-                rooms.append(cell)
+        if best_point is None or best_score < self.question_threshold:
+            return None, best_score
+        return best_point, best_score
+
+    def _room_centers(self, green) -> List[Tuple[int, int]]:
+        count, _, stats, centers = cv2.connectedComponentsWithStats(
+            green.astype(np.uint8), 8
+        )
+        rooms = []
+        for index in range(1, count):
+            if int(stats[index][4]) < self.MIN_CONTENT_AREA:
+                continue
+            rooms.append((int(centers[index][0]), int(centers[index][1])))
         return rooms
-
-    def _build_edges(self, rooms, walkable):
-        index = {cell: i for i, cell in enumerate(rooms)}
-        room_set = set(rooms)
-        edges = {i: [] for i in range(len(rooms))}
-        for cell in rooms:
-            i = index[cell]
-            right = (cell[0] + self.GRID_PITCH, cell[1])
-            down = (cell[0], cell[1] + self.GRID_PITCH)
-            for neighbor in (right, down):
-                if neighbor not in room_set:
-                    continue
-                if not self._gap_connected(walkable, cell, neighbor):
-                    continue
-                j = index[neighbor]
-                edges[i].append(j)
-                edges[j].append(i)
-        return edges
-
-    @staticmethod
-    def _gap_connected(walkable, a, b) -> bool:
-        """相邻网格房间之间是否有绿色/黄色连接线。"""
-        mx = (a[0] + b[0]) // 2
-        my = (a[1] + b[1]) // 2
-        h, w = walkable.shape[:2]
-        x0, x1 = max(0, mx - 2), min(w, mx + 3)
-        y0, y1 = max(0, my - 2), min(h, my + 3)
-        return bool(walkable[y0:y1, x0:x1].any())
-
-    @staticmethod
-    def _bfs(edges, start: int, goal: int):
-        if start == goal:
-            return [start]
-        queue = deque([start])
-        prev = {start: None}
-        while queue:
-            node = queue.popleft()
-            for nxt in edges.get(node, ()):
-                if nxt in prev:
-                    continue
-                prev[nxt] = node
-                if nxt == goal:
-                    path = [goal]
-                    while path[-1] != start:
-                        path.append(prev[path[-1]])
-                    return list(reversed(path))
-                queue.append(nxt)
-        return []
 
     # ---- 方向 ----
 
@@ -287,19 +331,11 @@ class MinimapParser:
     def _direction(a, b) -> Optional[str]:
         dx = b[0] - a[0]
         dy = b[1] - a[1]
+        if dx == 0 and dy == 0:
+            return None
         if abs(dx) >= abs(dy):
             return "right" if dx > 0 else "left"
         return "down" if dy > 0 else "up"
-
-    @staticmethod
-    def _consistent(direction: str, player, boss) -> bool:
-        dx = boss[0] - player[0]
-        dy = boss[1] - player[1]
-        if dx == 0 and dy == 0:
-            return True
-        vx = 1 if direction == "right" else -1 if direction == "left" else 0
-        vy = 1 if direction == "down" else -1 if direction == "up" else 0
-        return vx * dx + vy * dy >= 0
 
     @staticmethod
     def _boss_direction(player, boss) -> Optional[str]:
