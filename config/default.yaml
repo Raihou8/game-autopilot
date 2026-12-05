@@ -20,8 +20,10 @@ detection:
   cpu_threads: 0    # ONNX 推理线程数(intra_op)；0 = 用默认值
   models:
     main:
-      path: "models/best_10cls_v6.pt"  # 主模型路径
-      conf_threshold: 0.6  # 置信度阈值
+#      path: "models/best_10cls_v6.pt"  # 主模型路径
+      path: "models/best_10cls_v14.pt"  # 主模型路径
+#      path: "models/best_10cls_v13_m_fixed.pt"  # 主模型路径
+      conf_threshold: 0.5  # 置信度阈值
       iou_threshold: 0.5   # IOU 阈值
       # 可选：classes(只检测指定类别 id 列表) / imgsz(输入边长) / max_det(单帧最大检测数) / class_names(类名覆盖)
 

@@ -26,18 +26,21 @@ characters:
       run_sleep: 0.075  # 最小点按/步进时长(秒)
       buff_sleep: 0.3   # 释放 buff 后的等待时长(秒)（当前版本未使用）
       # 技能列表：id=技能标识, keys=按键序列(组合技写多个), cooldown=冷却秒数
+      # cast_time = 技能演出（前摇+后摇）秒数：这期间角色被锁、方向键无效。
+      # 调度器据此不再叠放技能，策略据此刻意保持按住方向键，让演出一结束就能跑。
+      # 按实测填：多段/大范围觉醒类偏长，瞬发小技能偏短。
       abilities:
-        - {id: "w+e", keys: [w, e], cooldown: 19}  # w 技能改成「w 后接音符」后的冷却，沿用原来的 19 秒
-        - {id: t, keys: [t], cooldown: 10}
-        - {id: e, keys: [e], cooldown: 19}
-        - {id: "q+e", keys: [q, e], cooldown: 19}
-        - {id: y, keys: [y], cooldown: 13.3}
-        - {id: d, keys: [d], cooldown: 9.4}
-        - {id: r, keys: [r], cooldown: 18.8}
-        - {id: "q+r", keys: [q, r], cooldown: 18.8}
-        - {id: f, keys: [f], cooldown: 23.4}
-        - {id: g, keys: [g], cooldown: 14}
-        - {id: h, keys: [h], cooldown: 7}
+        - {id: "w+e", keys: [w, e], cooldown: 19, cast_time: 1.2}  # w 技能改成「w 后接音符」后的冷却，沿用原来的 19 秒
+        - {id: t, keys: [t], cooldown: 10, cast_time: 0.8}
+        - {id: e, keys: [e], cooldown: 19, cast_time: 1.0}
+        - {id: "q+e", keys: [q, e], cooldown: 19, cast_time: 1.2}
+        - {id: y, keys: [y], cooldown: 13.3, cast_time: 1.0}
+        - {id: d, keys: [d], cooldown: 9.4, cast_time: 0.6}
+        - {id: r, keys: [r], cooldown: 18.8, cast_time: 1.5}
+        - {id: "q+r", keys: [q, r], cooldown: 18.8, cast_time: 1.5}
+        - {id: f, keys: [f], cooldown: 23.4, cast_time: 1.8}
+        - {id: g, keys: [g], cooldown: 14, cast_time: 1.0}
+        - {id: h, keys: [h], cooldown: 7, cast_time: 0.5}
       # Buff 列表：keys=按键序列, cooldown=冷却秒数。当前版本未被读取（仅保留兼容）
       buffs:
         - {keys: [right, right, space], cooldown: 30}
@@ -55,6 +58,9 @@ dungeon:
     retry_interval: 0.8     # 提示未消失时的重按间隔(秒)
     max_retries: 3          # 重按上限，超过则按 ESC 兜底自愈
     pickup_delay: 1.0       # 进通关提示后等多久再按 pickup_key(秒)（深渊一碰就死，掉落很快落地）
+    pickup_still_frames: 4  # 按右 Ctrl 前，角色位置连续多少帧不变（半径内）才拾取
+    pickup_still_radius: 12 # 角色位置偏移不超过该像素视为没动（检测有抖动）
+    pickup_still_timeout: 3.0 # 等不到角色停稳的兜底秒数，超时仍会按拾取并告警；0=一直等
   fallback:
     switch_max: 3           # 连续几次 f11 兜底仍推不动提示就停程序（0=不限）
     entry_timeout: 60.0     # 换角色后多少秒还没进图就换下一个角色（0=关闭）
@@ -103,6 +109,10 @@ combat:
   allow_vertical_move: false # 是否允许上下移动；false = 只走左右（纵向不稳，往下走还会钻进底部技能栏遮住角色）
   reference_distance: 150   # 像素：角色 press_sleep 对应的参考距离
   max_hold: 1.2             # 单次定时按住时长上限(秒)，超过则改为持续按住
+  # 按着方向键却没跑起来就自动重新按（DNF 技能后摇/被击退/贴墙时常见）
+  stall_pixels: 4.0         # 单帧位移小于此值算"没动"
+  stall_frames: 4           # 连续多少帧没动才重按
+  kick_cooldown: 0.35       # 两次重按的最小间隔(秒)
 
 # ---- 白图导航 ----
 # rooms = 房间推进 + 路径规划（普通白图）
@@ -198,3 +208,16 @@ ocr:
   det_model_dir: ""        # 文本检测模型路径
   rec_model_dir: ""        # 文本识别模型路径
   cls_model_dir: ""        # 文本方向分类模型路径
+
+# 视觉导航策略（双流 GRU）：只接管导航（找门/走位），战斗与宏流程仍走确定性策略
+# 录制 → 训练 → 推理见 README「视觉导航」一节；训练依赖不进运行时
+learned:
+  enabled: true            # 打开后接管无敌房间的移动；加载失败会直接报错并回退确定性策略
+  model_path: "data/nav_models_real/nav_policy.pt"  # 训练产出的 nav_policy.pt
+  meta_path: ""            # 留空则用 model_path 同名的 .meta.json
+  dry_run: true            # true = 模型只观察并记录，实际移动仍由确定性策略执行（首次实机用它核对）
+  hold_periods: 1          # 一次决策保持多少个 100ms 周期；1 = 10Hz 闭环，每周期重新推理
+  hold_threshold: 0.5      # 按键阈值（严格大于才按下；sigmoid(0)=0.5，用 >= 会把四向同时按住）
+  deadzone: 0.0            # 留空用 0；配合 dry_run 观察置信度分布时可临时调高
+  shadow_log: "logs/nav_shadow.jsonl"  # 逐帧明细（dry_run 时也写）
+

@@ -111,6 +111,14 @@ def _print_summary(loaded) -> None:
     ocr = getattr(game, "ocr", None)
     if ocr is not None:
         print(f"  OCR        : {'开' if getattr(ocr, 'enabled', False) else '关'}")
+    learned = getattr(game, "learned", None)
+    if learned is not None:
+        if getattr(learned, "enabled", False):
+            mode = "影子" if getattr(learned, "mimic", False) else "接管"
+            model = getattr(learned, "model_path", "") or "未配置"
+            print(f"  学习策略   : {mode}（{model}）")
+        else:
+            print("  学习策略   : 关")
     print("=" * 64)
 
 

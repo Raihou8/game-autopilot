@@ -40,6 +40,10 @@ class AbilitySettings(_Strict):
     cooldown: float = Field(10.0, gt=0)
     labels: list[str] = Field(default_factory=list)
     max_per_trigger: int = Field(1, ge=1)
+    # 技能演出（前摇+后摇）秒数：这期间角色被锁、方向键无效。
+    # 调度器据此在这些时间内不再放新技能，策略也据此保持按住方向键，
+    # 让演出一结束角色立刻就能跑起来。
+    cast_time: float = Field(0.0, ge=0)
 
     @field_validator("keys")
     @classmethod
@@ -77,6 +81,11 @@ class PromptSettings(_Strict):
     retry_interval: float = Field(0.8, ge=0)
     max_retries: int = Field(3, ge=0)
     pickup_delay: float = Field(1.0, ge=0)
+    # 按右 Ctrl 前必须先确认角色停稳：连续 N 帧角色位置偏移不超过半径才算没动。
+    pickup_still_frames: int = Field(4, ge=1)
+    pickup_still_radius: float = Field(12.0, ge=0)
+    # 等不到角色停稳时的兜底秒数；0 = 一直等到停稳（可能卡住流程）
+    pickup_still_timeout: float = Field(3.0, ge=0)
 
 
 class FallbackSettings(_Strict):
@@ -149,6 +158,11 @@ class CombatSettings(_Strict):
     allow_vertical_move: bool = False
     reference_distance: float = Field(150, gt=0)
     max_hold: float = Field(1.2, gt=0)
+    # 角色按着方向键却没跑起来时，自动重新按键。
+    # DNF 在技能后摇/被击退/贴墙时按住方向键常常不立刻起步，必须重按一次。
+    stall_pixels: float = Field(4.0, ge=0)      # 单帧位移小于此值视为没动
+    stall_frames: int = Field(4, ge=1)          # 连续多少帧没动才重按
+    kick_cooldown: float = Field(0.35, ge=0)    # 两次重按的最小间隔(秒)
 
 
 class DoorSettings(_Strict):
@@ -238,6 +252,26 @@ class OcrSettings(_Strict):
     cls_model_dir: str = ""
 
 
+class LearnedSettings(_Strict):
+    """视觉导航策略：双流 GRU，只接管导航（找门/走位），战斗仍走确定性策略。"""
+
+    enabled: bool = False
+    model_path: str = ""
+    meta_path: str = ""  # 留空则用 model_path 同名的 .meta.json
+    # true = 只推理不发键，把模型输出写进日志与 shadow_log。
+    # 首次实机必须先用它核对：模型看错了只会走错方向，不会误按 buff/确认键。
+    dry_run: bool = True
+    # 一次决策保持多少个 100ms 周期。1 = 10Hz 闭环，每周期重新推理。
+    hold_periods: int = Field(1, ge=1, le=10)
+    # 按键阈值。必须严格大于才按下：sigmoid(0)=0.5，用 >= 会让
+    # 未训练的键（logit 恰为 0）被判成按下，四向同时按住。
+    hold_threshold: float = Field(0.5, gt=0, lt=1)
+    # 置信度下限：所有键概率都低于此值时输出"不动"，避免低置信度乱走。
+    deadzone: float = Field(0.0, ge=0, lt=1)
+    # 逐帧明细（dry_run 时同样写），用于事后逐帧核对
+    shadow_log: str = "logs/nav_shadow.jsonl"
+
+
 class DnfConfig(_Strict):
     keys: KeySettings = Field(default_factory=KeySettings)
     characters: CharactersSettings = Field(default_factory=CharactersSettings)
@@ -249,3 +283,4 @@ class DnfConfig(_Strict):
     card_flip: CardFlipSettings = Field(default_factory=CardFlipSettings)
     stuck_recovery: StuckRecoverySettings = Field(default_factory=StuckRecoverySettings)
     ocr: OcrSettings = Field(default_factory=OcrSettings)
+    learned: LearnedSettings = Field(default_factory=LearnedSettings)

@@ -10,6 +10,7 @@ from ..session import DnfSession
 from .bag_cleaner import BagCleaner
 from .fatigue import FatigueReader
 from .mystery_shop import MysteryShop
+from .pickup import PlayerStillness
 
 PROMPT_KEYWORDS = ("是否继续", "再次挑战", "选择其它地下城", "返回城镇")
 
@@ -60,6 +61,10 @@ class ContinuePromptWorkflow:
         self._confirm_missed_at: float | None = None
         self._confirm_attempts = 0
 
+        self._pickup_stillness = PlayerStillness(
+            self._settings.pickup_still_frames, self._settings.pickup_still_radius
+        )
+
     def reset(self) -> None:
         self._phase = "idle"
         self._attempts = 0
@@ -68,6 +73,7 @@ class ContinuePromptWorkflow:
         self._prompt_lost = False
         self._confirmed = False
         self._reset_confirm()
+        self._pickup_stillness.reset()
         self._bag.reset()
         self._shop.reset()
 
@@ -267,6 +273,9 @@ class ContinuePromptWorkflow:
             ctx.request_stop("已刷满次数")
             return WorkflowStatus.DONE
         self._phase = "pickup"
+        self._pickup_stillness.reset()
+        if self._settings.pickup_still_timeout > 0:
+            ctx.timers.wait("prompt_pickup_wait", self._settings.pickup_still_timeout)
         return WorkflowStatus.RUNNING
 
     def _prompt_present(self, ctx: StepContext) -> bool:
@@ -293,6 +302,32 @@ class ContinuePromptWorkflow:
         return any(keyword in normalized for keyword in PROMPT_KEYWORDS)
 
     def _pickup(self, ctx: StepContext) -> WorkflowStatus:
+        # 角色还在移动时按右 Ctrl，掉落聚集/拾取会被移动打断。
+        # 先松开方向键并逐帧记录角色位置，连续若干帧位置不变才真正按键。
+        ctx.io.stop()
+        settled = self._pickup_stillness.update(ctx)
+        if not settled:
+            timeout = self._settings.pickup_still_timeout
+            if timeout > 0 and ctx.timers.ready("prompt_pickup_wait"):
+                self._log.warning(
+                    "等待角色停稳超时（%.1fs，%s），仍然发送拾取键",
+                    timeout,
+                    "未检测到角色"
+                    if self._pickup_stillness.last_center is None
+                    else "角色位置仍在变化",
+                )
+            else:
+                self._log.debug(
+                    "等待角色停稳后再拾取（位置未变化 %d/%d 帧）",
+                    self._pickup_stillness.still_frames,
+                    self._settings.pickup_still_frames,
+                )
+                return WorkflowStatus.RUNNING
+        else:
+            center = self._pickup_stillness.last_center
+            self._log.debug(
+                "角色已停稳（x=%d, y=%d），发送拾取键", center[0], center[1]
+            )
         if not ctx.io.press("pickup"):
             self._log.warning("拾取键未发送（输入被拦截）")
         ctx.timers.wait(
@@ -303,6 +338,9 @@ class ContinuePromptWorkflow:
 
     def _advance(self, ctx: StepContext) -> WorkflowStatus:
         if not ctx.timers.ready("prompt_advance"):
+            return WorkflowStatus.RUNNING
+        # 商店窗口可能晚于提示弹出；先复查再按 F10，否则 F10 会误触出公告弹窗。
+        if self._shop_blocks(ctx, "prompt_advance"):
             return WorkflowStatus.RUNNING
         if not self._prompt_present(ctx):
             self._log.warning("提示已消失，放弃按继续键")
@@ -320,8 +358,21 @@ class ContinuePromptWorkflow:
         self._phase = "retry"
         return WorkflowStatus.RUNNING
 
+    def _shop_blocks(self, ctx: StepContext, timer_tag: str) -> bool:
+        """继续键没推进提示时先复查商店：商店窗口可能晚于提示弹出并挡住按键。"""
+        was_active = bool(getattr(self._shop, "active", False))
+        if self._shop.run(ctx) == WorkflowStatus.RUNNING:
+            return True
+        if was_active:
+            # 商店刚处理完，窗口关闭动画结束前先别按继续键。
+            ctx.timers.wait(timer_tag, self._settings.retry_interval)
+            return True
+        return False
+
     def _retry(self, ctx: StepContext) -> WorkflowStatus:
         if not ctx.timers.ready("prompt_retry"):
+            return WorkflowStatus.RUNNING
+        if self._shop_blocks(ctx, "prompt_retry"):
             return WorkflowStatus.RUNNING
         if self._attempts < self._settings.max_retries:
             self._attempts += 1
@@ -339,6 +390,8 @@ class ContinuePromptWorkflow:
 
     def _fallback_step(self, ctx: StepContext) -> WorkflowStatus:
         if not ctx.timers.ready("prompt_fallback"):
+            return WorkflowStatus.RUNNING
+        if self._shop_blocks(ctx, "prompt_fallback"):
             return WorkflowStatus.RUNNING
         if self._fallbacks < self._fallback.switch_max:
             self._fallbacks += 1

@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from typing import Callable, Optional
 
-from ....core.actions import Action, Attack, Move, Stop
+from ....core.actions import Action, Attack, Move, Stop, Turn
 from ....core.logging import throttle
 from ....core.observation import Entity, EntityRole, Observation, edge_gap, nearest
 from ....core.session import StepContext
@@ -42,6 +42,24 @@ class AbyssPolicy:
         self._advance_logged_dir: Optional[Direction] = None
         self._edge_notice_at = 0.0
 
+        # 角色当前朝向。DNF 的技能朝朝向释放，推进时默认朝右。
+        # None = 尚未确定，第一次战斗时由目标方向推算。
+        self._facing: Optional[Direction] = None
+        # 横向差距小于此值时不转身：贴脸时左右都可能命中，来回转身反而丢帧
+        self._face_deadzone = 24.0
+        # 技能全在冷却时的小幅跑位死区：太小时角色会原地来回抖
+        self._follow_deadzone = 40.0
+
+        # 角色最后一次被检出时的屏幕位置，玩家漏检时靠它估算方向。
+        # **不能用屏幕中心兜底**：角色常在房间边缘被裁切而漏检，
+        # 此时假定它在画面正中，目标相对方向会算反 ——
+        # 表现就是「进小怪房先朝反方向跑几步，重新检出后才回头」。
+        self._est_player: Optional[tuple[int, int]] = None
+        self._est_lost_frames = 0
+        self._est_step = 10
+        # 最近一次下发的移动方向，供漏检时的航位推算使用
+        self._last_move_dir: Optional[Direction] = None
+
     # ---------- 生命周期 ----------
 
     def on_run_start(self) -> None:
@@ -75,6 +93,10 @@ class AbyssPolicy:
         self._locked_at = 0.0
         self._next_blind_attack = 0.0
         self._advance_logged_dir = None
+        self._facing = None
+        self._est_player = None
+        self._est_lost_frames = 0
+        self._last_move_dir = None
 
     # ---------- 主流程 ----------
 
@@ -115,25 +137,55 @@ class AbyssPolicy:
             return self._transition_actions(ctx.obs)
 
         if ctx.obs.has(EntityRole.ENEMY):
-            return [Stop()]
+            # 画面上还有敌人但没进 COMBAT（检测闪烁、或防抖还没攒够帧）：
+            # 不能只 Stop —— 那样角色会站着不动、一刀不放，Boss 战直接卡死。
+            # 实测 Boss 检出率约 20%，`enter_frames=2` 几乎永远凑不齐。
+            self._room_clear_announced = False
+            return self._combat_actions(ctx.obs)
 
         return self._advance_actions(ctx.obs, ctx.frame.image)
 
     # ---------- 战斗 ----------
 
     def _combat_actions(self, obs: Observation) -> list[Action]:
-        target = nearest(obs.of(EntityRole.ENEMY), obs.player_point())
+        # 选目标也用推算位置：用屏幕中心会把"最近的怪"选错，
+        # 结果去打远处的目标、放掉近处那只。
+        target = nearest(obs.of(EntityRole.ENEMY), self._origin(obs))
         if target is None:
             return self._pursue_actions(obs)
 
         if obs.player is None:
             return self._blind_actions(obs, target)
 
+        # 技能演出期间角色被锁：这时候发 Stop/Attack 都是白费，
+        # 而且一放 Stop 就把刚才按住的方向键松掉，演出一结束角色是静止的，
+        # 得重新按下才能起步 —— 这是「用了长演出技能后角色跑不起来」的主因。
+        if self._skill_busy():
+            # 演出期间不要发 Stop（会松开方向键，演出一结束角色静止）。
+            # 够得着就保持按住原方向、够不着就继续朝目标跑。
+            hold = self._hold_direction(obs, target)
+            if hold is not None:
+                return [Move(hold)]
+            return []
+
         self._remember(target)
         attack_range = self.combat.get_attack_range()
-        engagement = self.combat.get_engagement_range(target.label, attack_range)
-        if self._in_range(obs, target, engagement):
-            return [Stop(), Attack()]
+
+        if self._in_range(obs, target, attack_range):
+            turn = self._turn_actions(obs, target)
+            if turn is not None:
+                return turn
+            # 攻击时**不要发 Stop**：Stop 会松开方向键，速度立刻归零，
+            # 下一帧再按又要从走路重新加速。DNF 允许边跑边打，
+            # 保持按住方向键角色才能维持跑步动画。
+            if self._has_ready_skill():
+                return [Attack()]
+            # 技能全在冷却：继续跑位，别干站着。
+            follow = self._follow_actions(obs, target)
+            if follow is not None:
+                return follow
+            return [Attack()]
+
         return self._approach_actions(
             obs,
             target,
@@ -141,13 +193,170 @@ class AbyssPolicy:
             clamp_edges=True,
         )
 
+    def _has_ready_skill(self) -> bool:
+        checker = getattr(self.combat, "ready_count", None)
+        if checker is None:
+            return True
+        try:
+            return int(checker()) > 0
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _follow_actions(
+        self, obs: Observation, target: Entity
+    ) -> Optional[list[Action]]:
+        """技能冷却期间的小幅跑位：朝目标挪到更合适的输出距离。
+
+        只在横向有明显偏差时才动，避免在原地小幅来回抖。
+        """
+        origin = self._origin(obs)
+        gap_x, gap_y = edge_gap(origin, target)
+        threshold = self._follow_deadzone
+        if abs(gap_x) <= threshold and abs(gap_y) <= threshold:
+            return None
+
+        if abs(gap_x) > threshold:
+            direction = Direction.LEFT if gap_x < 0 else Direction.RIGHT
+        else:
+            direction = Direction.UP if gap_y < 0 else Direction.DOWN
+
+        direction = self._clamp_direction(obs, direction)
+        if direction is None:
+            return None
+        return self._move(direction)
+
+    def _skill_busy(self) -> bool:
+        checker = getattr(self.combat, "busy", None)
+        if checker is None:
+            return False
+        try:
+            return bool(checker())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _hold_direction(
+        self, obs: Observation, target: Entity
+    ) -> Optional[Direction]:
+        """演出期间该保持按住的方向。
+
+        只负责让角色**在演出结束时处于能继续攻击的位置**：
+        - 已经在攻击范围内：原地不动（演出本来也动不了，按住方向只会让
+          角色贴着 Boss 一直走，表现就是「在 Boss 面前来回走」）；
+        - 还没到：朝目标方向按住，演出结束就能接着靠近。
+        """
+        origin = self._origin(obs)
+        gap_x, gap_y = edge_gap(origin, target)
+
+        # 已在可攻击距离内就不要再走了。用攻击范围（而不是更小的技能范围）
+        # 判断：只要够得着就该停下来打，不该为了贴脸继续往前蹭。
+        if (
+            abs(gap_x) <= self.combat.get_attack_range()
+            and abs(gap_y) <= self.combat.get_vertical_range()
+        ):
+            return None
+
+        if abs(gap_x) >= 1:
+            return Direction.LEFT if gap_x < 0 else Direction.RIGHT
+        if abs(gap_y) >= 1:
+            return Direction.UP if gap_y < 0 else Direction.DOWN
+        return None
+
+    def _turn_actions(
+        self, obs: Observation, target: Entity
+    ) -> Optional[list[Action]]:
+        """攻击前先把角色转向目标。
+
+        DNF 里普攻和技能都朝**当前朝向**释放，而推进时角色一直朝右。
+        原来只判断距离、不判断朝向，怪物在左边或身后时技能就全打空 ——
+        表现是「对着空气放技能」，Boss 战能拖到一分钟以上。
+
+        用目标**中心**而不是边缘间隙判断：宽体 Boss 的边缘间距可能很小，
+        但中心还在身后，按边缘判会漏转。
+        """
+        if obs.player is None:
+            return None
+        dx = target.center[0] - obs.player.center[0]
+        if abs(dx) <= self._face_deadzone:
+            return None
+        wanted = Direction.RIGHT if dx > 0 else Direction.LEFT
+        if self._facing == wanted:
+            return None
+        self._facing = wanted
+        if throttle("abyss.turn", 5.0):
+            self.log.info(
+                "目标在%s，先转身再放技能（dx=%+d）", wanted.label, dx
+            )
+        return [Stop(), Turn(wanted)]
+
+    def _note_facing(self, direction: Optional[Direction]) -> None:
+        if direction in (Direction.LEFT, Direction.RIGHT):
+            self._facing = direction
+
+    def _move(self, direction: Direction, distance: float | None = None) -> list[Action]:
+        """下发移动并记录，供漏检时的航位推算使用。"""
+        self._last_move_dir = direction
+        self._note_facing(direction)
+        return [Move(direction, distance)]
+
+    def _player_estimate(self, obs: Observation) -> Optional[tuple[int, int]]:
+        """角色位置：检出就用真值，漏检就用「上一帧位置 + 按住的方向」推算。
+
+        不能退回屏幕中心：角色贴房间边缘时会被裁切漏检，此时假定它在画面
+        正中，目标相对方向会算反 —— 实测表现为「进小怪房先朝反方向跑几步」。
+        """
+        if obs.player is not None:
+            self._est_player = obs.player.center
+            self._est_lost_frames = 0
+            return self._est_player
+
+        self._est_lost_frames += 1
+        if self._est_player is None:
+            return None
+
+        x, y = self._est_player
+        step = self._est_step
+        if self._last_move_dir == Direction.LEFT:
+            x -= step
+        elif self._last_move_dir == Direction.RIGHT:
+            x += step
+        elif self._last_move_dir == Direction.UP:
+            y -= step
+        elif self._last_move_dir == Direction.DOWN:
+            y += step
+        width, height = obs.screen
+        self._est_player = (
+            max(0, min(int(width), int(x))),
+            max(0, min(int(height), int(y))),
+        )
+        return self._est_player
+
     def _blind_actions(self, obs: Observation, target: Entity) -> list[Action]:
-        dx = target.center[0] - obs.screen[0] // 2
+        """玩家漏检时的战斗动作。
+
+        方向必须基于**估算的角色位置**，不能用屏幕中心；否则目标在角色
+        同一侧也会算成反方向，角色要先跑错方向几帧才纠正。
+        """
         now = time.monotonic()
-        if abs(dx) <= 40 or now >= self._next_blind_attack:
+        origin = self._player_estimate(obs)
+        if origin is None:
+            # 这次战斗还从没见过角色：只能等，绝不能盲按方向
+            return [Stop()]
+
+        dx = target.center[0] - origin[0]
+        dy = target.center[1] - origin[1]
+        in_range = (
+            abs(dx) <= self.combat.get_attack_range()
+            and abs(dy) <= self.combat.get_vertical_range()
+        )
+
+        if in_range:
             if now >= self._next_blind_attack:
                 self._next_blind_attack = now + 0.7
                 self._remember(target)
+                wanted = Direction.RIGHT if dx > 0 else Direction.LEFT
+                if abs(dx) > self._face_deadzone and self._facing != wanted:
+                    self._facing = wanted
+                    return [Stop(), Turn(wanted)]
                 return [Stop(), Attack()]
             return [Stop()]
 
@@ -156,7 +365,7 @@ class AbyssPolicy:
         direction = self._clamp_direction(obs, direction)
         if direction is None:
             return [Stop()]
-        return [Move(direction)]
+        return self._move(direction)
 
     def _pursue_actions(self, obs: Observation) -> list[Action]:
         if self._last_enemy_center is None:
@@ -165,7 +374,7 @@ class AbyssPolicy:
             self._clear_target_memory()
             return [Stop()]
 
-        origin = obs.player_point()
+        origin = self._player_estimate(obs) or obs.player_point()
         target_x, target_y = self._last_enemy_center
         dx = target_x - origin[0]
         dy = target_y - origin[1]
@@ -174,6 +383,10 @@ class AbyssPolicy:
         engagement = self.combat.get_engagement_range(self._last_target_label, attack_range)
         vertical = self.combat.get_vertical_range()
         if abs(dx) <= engagement and abs(dy) <= vertical:
+            wanted = Direction.RIGHT if dx > 0 else Direction.LEFT
+            if abs(dx) > self._face_deadzone and self._facing != wanted:
+                self._facing = wanted
+                return [Stop(), Turn(wanted)]
             return [Stop(), Attack()]
 
         threshold = int(self.config.combat.approach_threshold)
@@ -195,7 +408,7 @@ class AbyssPolicy:
         direction = self._clamp_direction(obs, direction)
         if direction is None:
             return [Stop()]
-        return [Move(direction, distance)]
+        return self._move(direction, distance)
 
     # ---------- 推进与门 ----------
 
@@ -231,7 +444,7 @@ class AbyssPolicy:
         if direction != self._advance_logged_dir:
             self._advance_logged_dir = direction
             self.log.info("没有敌人或门，向%s移动", direction.label)
-        return [Move(direction)]
+        return self._move(direction)
 
     # ---------- 移动辅助 ----------
 
@@ -245,7 +458,7 @@ class AbyssPolicy:
         if not self.config.combat.allow_vertical_move:
             return self._horizontal_approach(obs, target, clamp_edges)
 
-        gap_x, gap_y = edge_gap(obs.player_point(), target)
+        gap_x, gap_y = edge_gap(self._origin(obs), target)
         if abs(gap_x) >= abs(gap_y):
             direction = Direction.LEFT if gap_x < 0 else Direction.RIGHT
             gap = abs(gap_x)
@@ -261,24 +474,36 @@ class AbyssPolicy:
             direction = self._clamp_direction(obs, direction)
             if direction is None:
                 return [Stop()]
-        return [Move(direction, gap)]
+        # 同样持续按住，不用定时松键（否则只能走路）
+        return self._move(direction)
 
     def _horizontal_approach(
         self, obs: Observation, target: Entity, clamp_edges: bool
     ) -> list[Action]:
-        gap_x, _ = edge_gap(obs.player_point(), target)
+        gap_x, _ = edge_gap(self._origin(obs), target)
         if abs(gap_x) < 1:
             return [Stop()]
-        direction: Optional[Direction] = Direction.LEFT if gap_x < 0 else Direction.RIGHT
+        direction: Optional[Direction] = self._approach_direction(gap_x)
         direction = self._locked_direction(direction, gap_x)
         if clamp_edges:
             direction = self._clamp_direction(obs, direction)
             if direction is None:
                 return [Stop()]
-        return [Move(direction, abs(gap_x))]
+        # 不带距离 = 持续按住。带距离会走 step()（按一下定时松开），
+        # 角色只能「慢慢走」，永远进不了跑步动画。
+        # 何时停下由策略每帧根据最新间距决定，不需要预设定长。
+        return self._move(direction)
+
+    @staticmethod
+    def _approach_direction(gap_x: float) -> Direction:
+        return Direction.LEFT if gap_x < 0 else Direction.RIGHT
+
+    def _origin(self, obs: Observation) -> tuple[int, int]:
+        """计算间距用的角色位置：优先用推算值，绝不退回屏幕中心。"""
+        return self._player_estimate(obs) or obs.player_point()
 
     def _in_range(self, obs: Observation, target: Entity, range_x: float) -> bool:
-        gap_x, gap_y = edge_gap(obs.player_point(), target)
+        gap_x, gap_y = edge_gap(self._origin(obs), target)
         return abs(gap_x) <= range_x and abs(gap_y) <= self.combat.get_vertical_range()
 
     def _locked_direction(
@@ -350,4 +575,5 @@ class AbyssPolicy:
             "last_enemy_center": self._last_enemy_center,
             "last_target_label": self._last_target_label,
             "locked_dir": self._locked_dir.value if self._locked_dir else None,
+            "facing": self._facing.value if self._facing else None,
         }

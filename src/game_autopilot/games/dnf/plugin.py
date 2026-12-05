@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from ...core.execution import AbilityQueue, CombatHandler
 from ...core.ports import GameComponents, GameDeps, GamePlugin
 from ...core.types import Direction
@@ -24,6 +26,39 @@ from .session import DnfSession
 from .states import build_state_machine
 
 
+def _with_learned(config: DnfConfig, fallback, deps: GameDeps):
+    """把视觉导航策略包在确定性策略外层。
+
+    分工是固定的：导航（找门、走位）由模型负责，几何导航逻辑不再参与；
+    战斗与宏流程仍走确定性策略。模型只学了移动，没有攻击/技能标签。
+    """
+    from ...learn.act_spec import ObservationSpec
+    from ...learn.nav_policy import NavPolicy, NavPolicySettings, NavRoutingPolicy
+
+    settings = NavPolicySettings(
+        model_path=config.learned.model_path,
+        meta_path=config.learned.meta_path,
+        hold_periods=config.learned.hold_periods,
+        threshold=config.learned.hold_threshold,
+        deadzone=config.learned.deadzone,
+        dry_run=config.learned.dry_run,
+        shadow_log=config.learned.shadow_log,
+    )
+    nav = NavPolicy(
+        controller=deps.controller,
+        settings=settings,
+        spec=ObservationSpec(),
+        log_=deps.log,
+    )
+    deps.log.info(
+        "导航策略：模型接管无敌房间的移动，战斗/宏流程走确定性策略"
+        "（模型 %s，%s）",
+        config.learned.model_path or "未配置",
+        "dry_run 只观察" if config.learned.dry_run else "真实发键",
+    )
+    return NavRoutingPolicy(nav, fallback, log_=deps.log)
+
+
 class DnfPlugin(GamePlugin):
     id = "dnf"
     config_model = DnfConfig
@@ -36,6 +71,9 @@ class DnfPlugin(GamePlugin):
         deps.movement.configure(
             reference_distance=config.combat.reference_distance,
             max_hold=config.combat.max_hold,
+            stall_pixels=config.combat.stall_pixels,
+            stall_frames=config.combat.stall_frames,
+            kick_cooldown=config.combat.kick_cooldown,
         )
         deps.movement.set_keys(
             {
@@ -89,6 +127,9 @@ class DnfPlugin(GamePlugin):
                 policy = WhiteMapPolicy(config, combat, session, deps.log)
         else:
             raise ValueError(f"未知的地下城模式：{config.dungeon.mode}")
+
+        if config.learned.enabled:
+            policy = _with_learned(config, policy, deps)
 
         bag = BagCleaner(config.bag_cleaner, deps.log)
         shop = MysteryShop(config.mystery_shop, deps.log)
