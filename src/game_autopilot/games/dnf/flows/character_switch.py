@@ -8,12 +8,11 @@ import cv2
 from ....core.session import StepContext, WorkflowPolicy, WorkflowStatus
 from ....core.vision.ocr import TextItem
 from ..character_history import DailyCharacterLog
-from ..config import DnfConfig, DungeonMode
+from ..config import DnfConfig
 from ..rotation import CharacterRotation
 from ..session import DnfSession
 from . import screens
 from .mystery_shop import MysteryShop
-from .pickup import PlayerStillness
 
 
 class CharacterSwitcher:
@@ -198,18 +197,12 @@ class CharacterSwitchWorkflow:
         log,
     ):
         self._cfg = config.dungeon
-        self._target = screens.target_name(config)
-        self._white_map = config.dungeon.mode == DungeonMode.WHITE_MAP
-        self._minimap_region = config.white_map.minimap.region
         self._session = session
         self._switcher = switcher
         self._shop = shop
         self._rotation = rotation
         self._history = history
         self._log = log
-        self._pickup_stillness = PlayerStillness(
-            self._cfg.prompt.pickup_still_frames, self._cfg.prompt.pickup_still_radius
-        )
         self.reset()
 
     def reset(self) -> None:
@@ -218,10 +211,8 @@ class CharacterSwitchWorkflow:
         self._menu_attempts = 0
         self._f12_attempts = 0
         self._pickup_done = False
-        self._pickup_waiting = False
-        self._pickup_stillness.reset()
         self._prompt_since = 0.0
-        self._pick = None
+        self._pick: Optional[dict] = None
         self._scan_attempts = 0
 
     def is_active(self, ctx: StepContext) -> bool:
@@ -281,8 +272,6 @@ class CharacterSwitchWorkflow:
                 return WorkflowStatus.RUNNING
             self._prompt_since = 0.0
             if not self._pickup_done:
-                if not self._pickup_still(ctx):
-                    return WorkflowStatus.RUNNING
                 ctx.io.press("pickup")
                 self._pickup_done = True
                 ctx.timers.wait("switch_phase_wait", 1.0)
@@ -493,29 +482,6 @@ class CharacterSwitchWorkflow:
 
     # ---------- 辅助 ----------
 
-    def _pickup_still(self, ctx: StepContext) -> bool:
-        """按右 Ctrl 前确认角色已经停下，避免移动打断掉落聚集。"""
-        ctx.io.stop()
-        if self._pickup_stillness.update(ctx):
-            return True
-        timeout = self._cfg.prompt.pickup_still_timeout
-        if timeout <= 0:
-            return False
-        if not self._pickup_waiting:
-            self._pickup_waiting = True
-            ctx.timers.wait("switch_pickup_wait", timeout)
-            return False
-        if not ctx.timers.ready("switch_pickup_wait"):
-            return False
-        self._log.warning(
-            "等待角色停稳超时（%.1fs，%s），仍然发送拾取键",
-            timeout,
-            "未检测到角色"
-            if self._pickup_stillness.last_center is None
-            else "角色位置仍在变化",
-        )
-        return True
-
     def _poll(self, ctx: StepContext, interval: float) -> bool:
         if not ctx.timers.ready("switch_poll"):
             return False
@@ -533,10 +499,4 @@ class CharacterSwitchWorkflow:
             return []
 
     def _in_dungeon(self, ctx: StepContext, dets: list[TextItem]) -> bool:
-        return screens.in_dungeon(
-            ctx.frame.image,
-            dets,
-            self._target,
-            minimap=self._white_map,
-            minimap_region=self._minimap_region,
-        )
+        return screens.in_dungeon(ctx.frame.image, dets, self._cfg.target)

@@ -23,14 +23,6 @@ class Attack:
 
 
 @dataclass(frozen=True)
-class Turn:
-    """原地转身：轻点一下方向键改变朝向，几乎不产生位移。"""
-
-    direction: Direction
-    hold: float = 0.06
-
-
-@dataclass(frozen=True)
 class UseAbility:
     count: int = 1
 
@@ -48,7 +40,7 @@ class Click:
     double: bool = False
 
 
-Action = Union[Stop, Move, Attack, Turn, UseAbility, Press, Click]
+Action = Union[Stop, Move, Attack, UseAbility, Press, Click]
 
 
 def action_to_dict(action: Action) -> dict:
@@ -58,8 +50,6 @@ def action_to_dict(action: Action) -> dict:
         return {"kind": "move", "dir": action.direction.value, "distance": action.distance}
     if isinstance(action, Attack):
         return {"kind": "attack"}
-    if isinstance(action, Turn):
-        return {"kind": "turn", "dir": action.direction.value, "hold": action.hold}
     if isinstance(action, UseAbility):
         return {"kind": "ability", "count": action.count}
     if isinstance(action, Press):

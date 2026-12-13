@@ -8,8 +8,6 @@ import numpy as np
 
 from ....core.types import Point, Size
 from ....core.vision.ocr import TextItem, label_click_point
-from ..config import DungeonMode
-from ..nav.minimap import MinimapParser
 
 TOWN_KEYWORDS = ("频道", "冒险指南", "分解机")
 SELECT_SCREEN_KEYWORDS = ("游戏开始", "创建角色")
@@ -109,31 +107,7 @@ def labels_grayed(
     return bool(seen) and all(seen)
 
 
-def target_name(config, explicit: str | None = None) -> str:
-    if explicit is not None:
-        return explicit
-    if config.dungeon.mode == DungeonMode.WHITE_MAP:
-        return config.white_map.dungeon_name or ""
-    return config.dungeon.target or ""
-
-
-def minimap_visible(image: np.ndarray, region=None) -> bool:
-    """白图小地图（绿色房间 + 角色标记）可见，说明在副本内。"""
-    if image is None or getattr(image, "size", 0) == 0:
-        return False
-    try:
-        return MinimapParser(region=region).parse(image).valid
-    except Exception:
-        return False
-
-
-def in_dungeon(
-    image: np.ndarray,
-    dets: Sequence[TextItem],
-    target: str,
-    minimap: bool = False,
-    minimap_region=None,
-) -> bool:
+def in_dungeon(image: np.ndarray, dets: Sequence[TextItem], target: str) -> bool:
     """副本专属证据；刻意避开城镇 HUD 的关键词，防止把城镇误判成副本。"""
     if find(dets, ("再次挑战",)) is not None:
         return True
@@ -144,9 +118,6 @@ def in_dungeon(
         for item in dets:
             if in_top_right(item, screen) and core in item.text:
                 return True
-
-    if minimap and minimap_visible(image, minimap_region):
-        return True
 
     return labels_grayed(image, dets, ("团队频道", "选择角色", "选择频道"))
 

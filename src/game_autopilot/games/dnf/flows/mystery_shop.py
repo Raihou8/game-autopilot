@@ -16,8 +16,6 @@ from ..config import MysteryShopSettings
 
 TITLE_KEYWORD = "神秘商店"
 SHOP_BUTTON_KEYWORDS = ("一键出售", "全部修理", "出售", "购买", "修理")
-NOTICE_KEYWORDS = ("正在使用神秘商店", "请稍后再进行操作")
-CONFIRM_LABEL = "确认"
 VERIFY_CHECKS = 3
 VERIFY_INTERVAL = 0.4
 MAX_ROUNDS = 12
@@ -50,7 +48,6 @@ class MysteryShop:
         self._rounds = 0
         self._bought = 0
         self._cooldown_until = 0.0
-        self._next_locate = 0.0
 
     @property
     def active(self) -> bool:
@@ -72,16 +69,9 @@ class MysteryShop:
         return WorkflowStatus.DONE
 
     def _locate(self, ctx: StepContext, now: float) -> WorkflowStatus:
-        # 结算期间会被反复调用（提示没推进时复查），用 check_interval 节流，
-        # 避免逐帧跑全屏 OCR 把主循环拖慢。
-        if now < self._next_locate:
-            return WorkflowStatus.DONE
-        self._next_locate = now + self.settings.check_interval
-
         dets = self._ocr(ctx)
-        self._dismiss_notice(ctx, dets)
         title = next(
-            (item for item in dets if item.text.strip() == TITLE_KEYWORD), None
+            (item for item in dets if TITLE_KEYWORD in item.text), None
         )
         if title is None:
             return WorkflowStatus.DONE
@@ -146,20 +136,6 @@ class MysteryShop:
         self._cooldown_until = now + 1.5
         self.reset()
         return WorkflowStatus.DONE
-
-    def _dismiss_notice(self, ctx: StepContext, dets: list[TextItem]) -> None:
-        """点掉挡在商店前面的公告弹窗，然后继续识别/购买，不能直接关店。"""
-        joined = "".join(item.text for item in dets)
-        if not any(keyword in joined for keyword in NOTICE_KEYWORDS):
-            return
-        confirm = next(
-            (item for item in dets if item.text.strip() == CONFIRM_LABEL), None
-        )
-        if confirm is not None:
-            ctx.io.click(confirm.center)
-        else:
-            ctx.io.press("confirm")
-        self.log.info("神秘商店提示弹窗挡住操作，已点「确认」，继续购买")
 
     # ---------- 匹配 ----------
 

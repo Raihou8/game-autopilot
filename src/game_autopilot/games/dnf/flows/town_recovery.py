@@ -3,7 +3,7 @@ from __future__ import annotations
 from ....core.observation import EntityRole
 from ....core.session import StepContext, WorkflowPolicy, WorkflowStatus
 from ....core.vision.ocr import TextItem
-from ..config import DnfConfig, DungeonMode
+from ..config import DnfConfig
 from ..session import DnfSession
 from . import screens
 from .mystery_shop import MysteryShop
@@ -18,9 +18,6 @@ class TownRecoveryWorkflow:
 
     def __init__(self, config: DnfConfig, session: DnfSession, switcher, log):
         self._cfg = config.dungeon
-        self._target = screens.target_name(config)
-        self._white_map = config.dungeon.mode == DungeonMode.WHITE_MAP
-        self._minimap_region = config.white_map.minimap.region
         self._session = session
         self._switcher = switcher
         self._log = log
@@ -47,7 +44,7 @@ class TownRecoveryWorkflow:
 
         deadline = self._session.switch_deadline
         if deadline is not None and now >= deadline:
-            if self._in_dungeon(ctx, dets):
+            if screens.in_dungeon(ctx.frame.image, dets, self._cfg.target):
                 self._session.switch_deadline = None
             else:
                 self._session.switch_deadline = None
@@ -61,7 +58,7 @@ class TownRecoveryWorkflow:
                 self._session.request_switch("换号后未进图")
                 return WorkflowStatus.DONE
 
-        if self._in_dungeon(ctx, dets):
+        if screens.in_dungeon(ctx.frame.image, dets, self._cfg.target):
             return WorkflowStatus.DONE
         if screens.is_select_screen(dets):
             self._log.info("停留在选角页面，交给换角色流程")
@@ -73,15 +70,6 @@ class TownRecoveryWorkflow:
                 self._session.entry_required = True
             return WorkflowStatus.DONE
         return WorkflowStatus.DONE
-
-    def _in_dungeon(self, ctx: StepContext, dets: list[TextItem]) -> bool:
-        return screens.in_dungeon(
-            ctx.frame.image,
-            dets,
-            self._target,
-            minimap=self._white_map,
-            minimap_region=self._minimap_region,
-        )
 
     def _read(self, ctx: StepContext) -> list[TextItem]:
         ocr = ctx.services.ocr

@@ -14,7 +14,6 @@ def build_keymap(config: DnfConfig, character: CharacterSettings | None = None) 
             cooldown=ability.cooldown,
             labels=frozenset(ability.labels),
             max_per_trigger=ability.max_per_trigger,
-            cast_time=ability.cast_time,
         )
         for ability in (character.abilities if character is not None else [])
     )

@@ -25,14 +25,14 @@ docs/games/
 # 标签审计生成物（本地调试）
 data/audit/
 
-# 录制/训练产物与诊断截图：体积大且随机器变化，不入库
+# 训练数据 / 录制回放 / 调试帧（体积大，按需外部分发）
 data/demos/
-data/nav_demos/
-data/nav_diag/
-data/nav_models_real/
 data/dataset_v2/
-data/models/
-data/video_probe/
-data/video_test/
-data/grid_preview/
 data/diag/
+data/grid_preview/
+data/nav_demos/
+data/nav_models_real/
+data/nav_diag/
+data/video_test/
+data/video_probe/
+data/models/

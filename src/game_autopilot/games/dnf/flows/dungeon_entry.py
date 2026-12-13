@@ -7,7 +7,7 @@ from ....core.recovery.stuck import frame_motion, to_motion_sample
 from ....core.session import StepContext, WorkflowPolicy, WorkflowStatus
 from ....core.types import Direction
 from ....core.vision.ocr import TextItem
-from ..config import DnfConfig, DungeonMode
+from ..config import DnfConfig
 from ..session import DnfSession
 from . import screens
 
@@ -24,9 +24,6 @@ class DungeonEntryWorkflow:
 
     def __init__(self, config: DnfConfig, session: DnfSession, log):
         self._cfg = config.dungeon
-        self._target = screens.target_name(config)
-        self._white_map = config.dungeon.mode == DungeonMode.WHITE_MAP
-        self._minimap_region = config.white_map.minimap.region
         self._session = session
         self._log = log
         self._motion_threshold = config.stuck_recovery.motion_threshold
@@ -204,9 +201,9 @@ class DungeonEntryWorkflow:
                 return self._fail(ctx, "世界地图没有打开")
             return WorkflowStatus.RUNNING
 
-        point = screens.find_target_point(dets, self._target)
+        point = screens.find_target_point(dets, self._cfg.target)
         if point is None:
-            self._log.warning("世界地图里没找到目标副本「%s」", self._target)
+            self._log.warning("世界地图里没找到目标副本「%s」", self._cfg.target)
             return self._switch(ctx, "世界地图找不到目标副本")
 
         self._log.info("点击世界地图里的目标副本")
@@ -321,9 +318,9 @@ class DungeonEntryWorkflow:
                 self._phase = "menu"
             return WorkflowStatus.RUNNING
 
-        point = screens.find_target_point(dets, self._target)
+        point = screens.find_target_point(dets, self._cfg.target)
         if point is None:
-            self._log.warning("选图界面里没找到目标副本「%s」", self._target)
+            self._log.warning("选图界面里没找到目标副本「%s」", self._cfg.target)
             return self._switch(ctx, "选图界面找不到目标副本")
 
         self._log.info("点击目标副本")
@@ -405,17 +402,11 @@ class DungeonEntryWorkflow:
             return []
 
     def _in_dungeon(self, ctx: StepContext, dets: list[TextItem]) -> bool:
-        if screens.in_dungeon(
-            ctx.frame.image,
-            dets,
-            self._target,
-            minimap=self._white_map,
-            minimap_region=self._minimap_region,
-        ):
+        if screens.in_dungeon(ctx.frame.image, dets, self._cfg.target):
             return True
         # 模型证据用于防止 OCR 还没读到右上角副本名时在副本里按 ESC。
-        # 白图不能只看玩家：城镇/选图页也会检出玩家，必须等副本名或小地图。
-        if not self._white_map and ctx.obs.player is not None:
+        # 不能只看玩家模型：选角页面和城镇也会检出玩家。
+        if ctx.obs.player is not None:
             town_like = (
                 screens.is_town(dets)
                 or screens.is_select_screen(dets)
@@ -460,7 +451,7 @@ class DungeonEntryWorkflow:
         self._log.warning("%s。OCR 原文：%s", label, text or "（空）")
 
     def _check_dungeon_name(self, ctx: StepContext, dets: list[TextItem]) -> None:
-        target = (self._target or "").strip()
+        target = (self._cfg.target or "").strip()
         if not target:
             return
         core = target.replace(":", "：").split("：")[-1].strip()

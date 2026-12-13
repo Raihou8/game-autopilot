@@ -85,15 +85,8 @@ class MinimapParser:
 
     # 标记离小地图内容的最大距离
     MARKER_MARGIN = 26
-    # 问号与角色重合（已经在问号房间里）时的判定半径。
-    # 实测房间格距 20~26px，取半格偏大一点：原来 6.0 太小，
-    # 角色在格内走 1/4 格就会误判成"已经到问号房间"，方向随即丢失。
-    SAME_CELL_RADIUS = 13.0
-
-    # 房间块宽度范围。实测（1067x600）房间块宽 17~26px、连接通道 ≤6px，
-    # 阈值取中间值把两者分开，避免整条走廊被算成一个房间。
-    ROOM_MIN_WIDTH = 10
-    ROOM_MAX_WIDTH = 60
+    # 问号与角色重合（已经在问号房间里）时的判定半径
+    SAME_CELL_RADIUS = 6.0
 
     def __init__(
         self,
@@ -174,10 +167,7 @@ class MinimapParser:
             state.boss_cell = state.boss
         if question is not None:
             state.question = (x + question[0], y + question[1])
-        # 房间质心同样要加面板偏移：player/question/boss 都是屏幕坐标，
-        # 如果 rooms 留下面板局部坐标，特征里相减得到的是面板在屏幕上的位置，
-        # 房间相对信息会被完全淹没。
-        state.rooms = [(x + cx, y + cy) for cx, cy in self._room_centers(green)]
+        state.rooms = self._room_centers(green)
 
         if player is None:
             state.reason = "找不到角色标记"
@@ -325,59 +315,15 @@ class MinimapParser:
         return best_point, best_score
 
     def _room_centers(self, green) -> List[Tuple[int, int]]:
-        """房间质心列表（面板局部坐标）。
-
-        不能用 connectedComponents 的质心：小地图上房间之间由亮绿色**通道**
-        连成一条，整条走廊会被算成一个连通域。实测一屏 6 个房间只识别出 2 个，
-        「当前在哪个房间 / 上一个房间是哪个」因此完全不可用。
-
-        房间和通道的宽度差别很明显（实测房间 ≥14px、通道 ≤6px），
-        所以按行/列投影切块，宽块是房间、窄条是通道。
-        """
-        boxes = self._room_boxes(green)
-        return [(int((x0 + x1) / 2), int((y0 + y1) / 2)) for x0, y0, x1, y1 in boxes]
-
-    def _room_boxes(self, green) -> List[Tuple[int, int, int, int]]:
-        """把绿色掩码切成房间块，返回 (x0, y0, x1, y1) 列表。
-
-        做法：先找纵向的「房间行带」（行投影的高峰段），
-        再在每个行带内按列投影切出宽块。这样水平走廊和上下分支都能表达。
-        """
-        rows = green.sum(axis=1)
-        row_threshold = max(3, int(green.shape[1] * 0.06))
-        bands = self._runs(rows >= row_threshold)
-        if not bands:
-            return []
-
-        boxes: List[Tuple[int, int, int, int]] = []
-        for y0, y1 in bands:
-            band = green[y0 : y1 + 1, :]
-            cols = band.sum(axis=0)
-            # 房间在这一行带内占据大部分高度；通道只占中间一条
-            col_threshold = max(2, int((y1 - y0 + 1) * 0.45))
-            for x0, x1 in self._runs(cols >= col_threshold):
-                width = x1 - x0 + 1
-                if width < self.ROOM_MIN_WIDTH:
-                    continue  # 通道
-                if width > self.ROOM_MAX_WIDTH:
-                    continue  # 异常大块（面板边框/误连）
-                boxes.append((x0, y0, x1, y1))
-        return boxes
-
-    @staticmethod
-    def _runs(mask) -> List[Tuple[int, int]]:
-        """一维布尔数组里连续 True 的区间（闭区间）。"""
-        runs: List[Tuple[int, int]] = []
-        start = None
-        for index, value in enumerate(mask):
-            if value and start is None:
-                start = index
-            elif not value and start is not None:
-                runs.append((start, index - 1))
-                start = None
-        if start is not None:
-            runs.append((start, len(mask) - 1))
-        return runs
+        count, _, stats, centers = cv2.connectedComponentsWithStats(
+            green.astype(np.uint8), 8
+        )
+        rooms = []
+        for index in range(1, count):
+            if int(stats[index][4]) < self.MIN_CONTENT_AREA:
+                continue
+            rooms.append((int(centers[index][0]), int(centers[index][1])))
+        return rooms
 
     # ---- 方向 ----
 
